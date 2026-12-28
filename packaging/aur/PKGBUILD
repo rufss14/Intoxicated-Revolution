@@ -1,10 +1,10 @@
 # Maintainer: rufss14 <242048025+rufss14@users.noreply.github.com>
-pkgname=intoxicated-git
+pkgname=intoxicated-revolution-git
 pkgver=r1
 pkgrel=1
-pkgdesc="Run several Roblox instances side by side, with Nightcap"
+pkgdesc="Run several Roblox instances side by side, also with Revolution Macro. A fork of Intoxicated"
 arch=(any)
-url="https://github.com/rufss14/Intoxicated"
+url="https://github.com/rufss14/Intoxicated-Revolution"
 license=(MIT)
 depends=(gtk4 libadwaita passt python python-gobject)
 makedepends=(git)
@@ -28,17 +28,17 @@ source=("git+$url.git")
 sha256sums=(SKIP)
 
 pkgver() {
-    cd Intoxicated
+    cd Intoxicated-Revolution
     printf 'r%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
 }
 
 check() {
-    cd Intoxicated
+    cd Intoxicated-Revolution
     python tests/test_intoxicated.py
 }
 
 package() {
-    cd Intoxicated
+    cd Intoxicated-Revolution
     # The same list as install.sh, so that a new file is only added in one place.
     local id=org.intoxicated.Intoxicated lib=/usr/lib/intoxicated files f s
     files=$(sed -n 's/^files="\(.*\)"$/\1/p' install.sh)
@@ -51,13 +51,13 @@ package() {
     install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/$id.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Intoxicated
-Comment=Run several Roblox instances side by side
+Name=Intoxicated Revolution
+Comment=Run several Roblox instances side by side, also with Revolution Macro
 Exec=python3 $lib/intoxicated_gui.py %u
 Icon=$id
 Terminal=false
 Categories=Game;
-Keywords=roblox;nightcap;sober;multi;instance;
+Keywords=roblox;nightcap;sober;multi;instance;macro;
 EOF
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md docs/*.md

@@ -1,5 +1,8 @@
 # Architecture
 
+This is a fork of [Intoxicated](https://github.com/rufss14/Intoxicated). What it adds is under
+[Separate desktops](#separate-desktops), and [The fork](#the-fork) says how the two fit together.
+
 Every instance runs a program of its own that runs Roblox: [Nightcap](#nightcap), of which any number can
 run, or [Sober](#sober), of which only one can.
 
@@ -236,8 +239,8 @@ A session counts as **unexpected** when it ends with no Stop request and
 ```
 
 Missing or invalid values in our JSON files fall back to defaults, so new settings need no
-migration. Values that this version does not know stay in the file, because another version of Intoxicated may
-need them.
+migration. Values that this version does not know stay in the file, because
+[Intoxicated](#the-fork) may need them.
 
 `SEED` in `nightcap.py` and `sober.py` lists the only paths copied into new instances. Roblox's
 settings file does not exist until the first session, so an inherited frame-rate cap waits
@@ -276,6 +279,25 @@ The core and data files do not import GTK.
   thread; use `GLib.idle_add` to get back.
 - Stop during a launch adds the name to `cancelled`. `start_many()` checks it before each
   start.
+
+## The fork
+
+Both versions use the same app ID, command and instances, and installing one replaces the other. Intoxicated's
+`install.sh` deletes the files that only this fork has. Its first start of an instance also turns macro
+performance mode off, because it could not show that.
+
+To bring in what is new in Intoxicated:
+
+```bash
+git fetch upstream && git merge upstream/main
+```
+
+The commit that moved the macro here is already recorded as merged, so Git does not remove the macro again. If
+a merge conflicts in `desktop.py`, keep this fork's window manager settings and `SDL_VIDEO_X11_XINPUT2=0`:
+
+- Intoxicated lets the focus follow the pointer. Here the user's own pointer is on the macro's screen, and it
+  would take the keyboard away from the game.
+- Intoxicated leaves XInput2 on, which only works with one pointer. See [Nightcap](#nightcap).
 
 ## Tests
 

@@ -1,5 +1,8 @@
 # User guide
 
+This is the guide of Intoxicated Revolution, called Intoxicated below.
+[Revolution Macro](revolution-macro.md) has a page of its own.
+
 ## First steps
 
 1. Start Nightcap once by itself, so it downloads Roblox. New instances copy those files.

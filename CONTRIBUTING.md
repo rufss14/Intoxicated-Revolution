@@ -1,5 +1,8 @@
 # Contributing
 
+This is a fork of [Intoxicated](https://github.com/rufss14/Intoxicated) that adds Revolution Macro. Changes
+that have nothing to do with the macro belong there, and are merged from there into this fork.
+
 Bug reports and pull requests are welcome. Read [Architecture](docs/architecture.md) before
 changing how instances start, stop or are detected.
 

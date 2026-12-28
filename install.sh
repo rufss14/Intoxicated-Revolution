@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs Intoxicated for the current user. Use "./install.sh remove" to uninstall;
+# Installs Intoxicated Revolution for the current user, in place of Intoxicated. Use "./install.sh remove" to uninstall;
 # instances and their logins are kept.
 set -eu
 cd "$(dirname "$0")"
@@ -46,12 +46,12 @@ ln -sf "$lib/intoxicated.py" "$bin/intoxicated"
 cat > "$desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Intoxicated
-Comment=Run several Roblox instances side by side
+Name=Intoxicated Revolution
+Comment=Run several Roblox instances side by side, also with Revolution Macro
 Exec=python3 "$lib/intoxicated_gui.py" %u
 Icon=$id
 Terminal=false
 Categories=Game;
-Keywords=roblox;nightcap;sober;multi;instance;
+Keywords=roblox;nightcap;sober;multi;instance;macro;
 EOF
-echo "Installed. Open Intoxicated from your app menu, or run: intoxicated list"
+echo "Installed. Open Intoxicated Revolution from your app menu, or run: intoxicated list"

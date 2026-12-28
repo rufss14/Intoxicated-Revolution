@@ -30,7 +30,7 @@ import sober
 from tray import Tray
 
 APP_ID = "org.intoxicated.Intoxicated"
-APP_NAME = "Intoxicated"
+APP_NAME = "Intoxicated Revolution"
 LINK_TYPES = ("x-scheme-handler/roblox", "x-scheme-handler/roblox-player")
 NAME_HELP = "Use letters, digits, - or _ (32 at most), starting with a letter or digit."
 NORMAL_USE = 10  # seconds after the user's last input in which a stop is no surprise
@@ -1976,9 +1976,9 @@ class App(Adw.Application):
     def show_about(self, *_):
         Adw.AboutDialog(
             application_name=APP_NAME, application_icon=APP_ID,
-            comments="Runs several Roblox instances side by side.\n\nNot affiliated with Nightcap, "
-                     "Sober or Roblox. Neither program supports multiple instances, and accounts "
-                     "used this way may be moderated.").present(self.window())
+            comments="Runs several Roblox instances side by side, also with Revolution Macro. "
+                     "A fork of Intoxicated.\n\nNot affiliated with Nightcap, Sober, Revolution "
+                     "Macro or Roblox. Accounts used this way may be moderated.").present(self.window())
 
 
 if __name__ == "__main__":

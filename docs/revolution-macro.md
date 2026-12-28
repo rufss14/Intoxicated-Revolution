@@ -12,7 +12,7 @@ Intoxicated contains no part of Revolution Macro. You install it yourself, from 
 
 ## Set up once
 
-1. Install Intoxicated and the programs for separate desktops, as the [README](../README.md#install)
+1. Install Intoxicated Revolution and the programs for separate desktops, as the [README](../README.md#install)
    describes.
 2. Download `RevolutionMacro.flatpak` from the macro's
    [releases](https://github.com/nosyliam/revolution-macro/releases) or from
@@ -63,15 +63,21 @@ browser. It can open nothing else on your computer:
 - If you stop the game in Intoxicated, the macro cannot open it again until you press Start in the macro
   or Play in Intoxicated.
 
-Opening the game and changing servers worked with Sober, which earlier versions used.
+## Nightcap or Sober
 
-## Nightcap
+| Run with | Several macros at once | State |
+|---|---|---|
+| Nightcap | Yes, one in each instance | **Not confirmed yet.** Loading a game and playing are not tested |
+| Sober | No, only one Sober can run | Opening the game and changing servers worked |
 
-The macro only knows Sober, another program that runs Roblox. Intoxicated therefore names the game's
-window "Sober" on the hidden desktop, and writes the line about the current server where Sober would.
-Nothing in the game or the macro is changed.
+Choose under **Run with** on the instance's page. If the macro does not play with Nightcap, please
+[report it](../CONTRIBUTING.md#reporting-a-bug), and use Sober for that instance meanwhile.
 
-**Playing with Nightcap is not tested yet**, and neither is rejoining after a kick.
+The macro only knows Sober. With Nightcap, Intoxicated Revolution therefore names the game's window "Sober"
+on the hidden desktop, and writes the line about the current server where Sober would. It also moves the
+pointer by one pixel while a game joins, because Bee Swarm Simulator otherwise stays on "Loading...". Nothing in
+the game or the macro is changed. On a hidden desktop here, shift lock and first person with Nightcap stop
+turning at the edge of the screen.
 
 ## Friend messages
 
@@ -90,6 +96,7 @@ instance's name is the first part of its macro's identity, so each macro has a d
 | Problem | What to do |
 |---|---|
 | The macro option is missing | Install the macro, then turn on **Separate desktop** |
+| The macro opens a Sober of its own on your desktop | You started the macro from your app menu. Close both, and start it with **Play with Revolution Macro** |
 | The macro never finds the game | Join Bee Swarm Simulator yourself, then press Start |
 | It keeps changing servers and gets nowhere | Restarting the game may be too slow for it. Turn off **Vic Hop** in the macro of that instance |
 | The macro window fills a tile on a tiling desktop | Make it float; its size is fixed |

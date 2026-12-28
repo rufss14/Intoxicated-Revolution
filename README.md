@@ -1,36 +1,66 @@
 <div align="center">
   <img src="data/org.intoxicated.Intoxicated-512.png" alt="Intoxicated logo" width="150">
-  <h1>Intoxicated</h1>
-  <p>Run several Roblox instances side by side on Linux, with
-  <a href="https://github.com/CoderDayton/nightcap">Nightcap</a>,<br>
-  each with its own login, and hide any of them on a desktop of its own.</p>
+  <h1>Intoxicated Revolution</h1>
+  <p>A fork of <a href="https://github.com/rufss14/Intoxicated">Intoxicated</a> that adds
+  <a href="https://github.com/nosyliam/revolution-macro">Revolution Macro</a> for Bee Swarm Simulator.<br>
+  Run several Roblox accounts side by side on Linux, and let the macro play on a hidden desktop.</p>
 </div>
 
 ![Main window with four instances and the Play menu open](docs/images/main-window.png)
 
 > [!WARNING]
-> **Your accounts are at risk.** Nightcap does not support multiple instances. Its FAQ says
-> that they mean working around Roblox's restrictions, which can get your account suspended. Macros can
-> get accounts moderated too. Intoxicated deliberately gets around Nightcap's single-instance check. It
-> does not patch Nightcap or read its memory. Nightcap also tells Roblox that your
-> computer is a Windows 11 PC, which is its own default.
+> **Your accounts are at risk.** Roblox can moderate accounts that use macros, and accounts that use multiple
+> instances. A hidden desktop does not change that. Neither Nightcap nor Sober supports multiple instances.
+> Intoxicated deliberately gets around both programs' single-instance checks, which may conflict with Sober's
+> license agreement. It does not patch either program or read its memory. Nightcap also tells Roblox that
+> your computer is a Windows 11 PC, which is its own default.
 
-## Features
+If you do not use the macro, take [Intoxicated](https://github.com/rufss14/Intoxicated) instead. It is
+simpler, and needs fewer programs.
 
-- **Separate logins.** Every instance has its own Roblox account, settings and logs.
-- **Separate desktops.** Run an instance hidden, with its own pointer and keyboard. Look at it
-  through a window when you want, or through a live preview in the app.
-- **[Revolution Macro](#revolution-macro-for-bee-swarm-simulator) support** for Bee Swarm
-  Simulator, without giving up your mouse.
-- Start or stop everything, a selection, or a saved group.
-- Frame-rate, CPU and memory limits per instance.
-- Choose which instance opens a link from the Roblox website.
-- Status, CPU, memory and session time, and a notification when an instance closes unexpectedly.
-- Macro performance mode, session summary, and notifications when the macro stops by itself.
-- Problem reports without login details or names.
-- Mute one game or set its volume without touching your other sound. This needs `pactl`.
-- Tray icon, log viewer that hides login details, file repair and a
-  [command line](docs/user-guide.md#command-line).
+## What this fork adds
+
+- **The macro on a hidden desktop.** It plays with a pointer and keyboard of its own, while you use yours.
+- Its window opens on your desktop, with a pointer for you. Close it whenever you like.
+- While it plays, your input to the game is blocked, so you cannot disturb it by accident.
+- It can open its own instance's game, change servers and rejoin. It can open nothing else on your computer,
+  except its own website in your browser.
+- Macro performance mode, a session summary, and notifications when it stops by itself or the game freezes.
+- Copying macro settings between instances, without sign-ins, tokens or webhooks.
+
+Everything else comes from Intoxicated: separate logins, live previews, groups, limits, volume and website
+links.
+
+## Set up the macro
+
+1. Install the macro yourself from its [releases](https://github.com/nosyliam/revolution-macro/releases).
+   This repository contains no macro files.
+2. On an instance's page, turn on **Separate desktop** and **Also start Revolution Macro**.
+3. Press **Play**, then press **Start** in the macro's window. It opens the game itself.
+
+Always start the macro from here. Started from your app menu, it controls your real mouse and opens a Sober of
+its own.
+
+**[Full setup guide, limits and problems](docs/revolution-macro.md)**
+
+<img src="docs/images/instance-page.png" alt="Instance page with a live preview and the macro option" width="620">
+
+*Screenshots use made-up accounts. The preview shows our logo in place of a game.*
+
+## Nightcap or Sober
+
+Choose under **Run with** on an instance's page. Each keeps a login of its own.
+
+| | Nightcap | Sober |
+|---|---|---|
+| Runs together | Any number | One at a time. With two, one crashes after one to four minutes |
+| State | Recommended, and what new instances use | **Unstable here** |
+| With the macro | **Not confirmed yet** | Opening the game and changing servers worked |
+
+Two instances with Nightcap ran side by side for seven minutes on Roblox's login screen. Longer sessions
+inside games are not tested yet.
+
+Instances from a version with only Sober keep using Sober, with the login they have.
 
 ## Install
 
@@ -42,6 +72,8 @@ these programs:
 | Everything | [Nightcap](https://github.com/CoderDayton/nightcap), `pasta`, Python 3.10 or newer, PyGObject, GTK 4, libadwaita 1.6 or newer |
 | Separate desktops | sway, Xwayland, openbox, wayvnc, TigerVNC, xrandr, xdotool |
 | Usage figures and limits | systemd |
+| The macro | Flatpak, and [Revolution Macro](https://github.com/nosyliam/revolution-macro/releases) |
+| Sober, optional | [Sober](https://flathub.org/apps/org.vinegarhq.Sober) from Flathub |
 
 On Arch:
 
@@ -60,7 +92,10 @@ Then, in a copy of this repository:
 
 On Arch, `packaging/aur/PKGBUILD` builds a package instead, with `makepkg -si` in that folder.
 
-After an update, quit Intoxicated from its menu or the tray and open it again. Closing the window
+It installs to the same place as Intoxicated and uses the same instances, so installing one replaces the
+other. Your logins and macro options are kept.
+
+After an update, quit it from its menu or the tray and open it again. Closing the window
 only hides it.
 
 Nightcap has to be installed as a normal package or program. Its Flatpak and AppImage are not used.
@@ -68,39 +103,11 @@ Nightcap has to be installed as a normal package or program. Its Flatpak and App
 ## Quick start
 
 1. Start Nightcap once by itself, so it downloads Roblox. New instances copy those files.
-2. Open **Intoxicated**, choose **New Instance** and name it.
+2. Open **Intoxicated Revolution**, choose **New Instance** and name it.
 3. Press **Play** and log in. The login stays in that instance.
 4. Repeat for each account.
 
 The [user guide](docs/user-guide.md) covers everything else.
-
-## Several games at once
-
-Any number of instances can run together. Two ran side by side for seven minutes on Roblox's login
-screen. Longer sessions inside games are not tested yet.
-
-## Instances from Sober
-
-Earlier versions of Intoxicated ran Sober or Waydroid. Those instances keep their names, groups and
-settings, but now start Nightcap, so log in to each again. Their old files stay in the instance's
-folder, including the old login, until you delete the instance.
-
-## Revolution Macro for Bee Swarm Simulator
-
-[Revolution Macro](https://github.com/nosyliam/revolution-macro) normally takes over your mouse,
-keyboard and screen. With Intoxicated it plays Bee Swarm Simulator on a hidden desktop while you use
-your computer.
-
-1. Install the macro yourself from its [releases](https://github.com/nosyliam/revolution-macro/releases).
-   This repository contains no macro files.
-2. On an instance's page, turn on **Separate desktop** and **Also start Revolution Macro**.
-3. Press **Play**, then press **Start** in the macro's window. It opens the game itself.
-
-**[Full setup guide, limits and problems](docs/revolution-macro.md)**
-
-<img src="docs/images/instance-page.png" alt="Instance page with a live preview and the macro option" width="620">
-
-*Screenshots use made-up accounts. The preview shows our logo in place of a game.*
 
 ## How it works
 
@@ -138,6 +145,7 @@ pictures from Roblox, and you can turn those off.
 
 ## Credits
 
+- [Intoxicated](https://github.com/rufss14/Intoxicated), which this is a fork of.
 - [Nightcap](https://github.com/CoderDayton/nightcap) by CoderDayton, based on
   [Mocktail](https://github.com/komaruworld/mocktail), which runs Roblox on Linux.
 - [Sober](https://sober.vinegarhq.org) by [VinegarHQ](https://github.com/vinegarhq), which runs Roblox
@@ -152,5 +160,5 @@ Revolution Macro or Withdrawal.
 
 ## License
 
-[MIT](LICENSE). It covers Intoxicated only, not Nightcap or Revolution Macro.
+[MIT](LICENSE). It covers Intoxicated only, not Nightcap, Sober or Revolution Macro.
 See [Contributing](CONTRIBUTING.md) to help.
