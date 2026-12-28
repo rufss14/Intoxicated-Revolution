@@ -349,6 +349,9 @@ class Tests(unittest.TestCase):
         picture = report.png(2, 1, 12, bytes([1, 2, 3, 0, 4, 5, 6, 0, 9, 9, 9, 9]))
         self.assertEqual(zlib.decompress(picture[41:-16]), b"\0\3\2\1\6\5\4")
     def test_macro_gets_its_own_computer_name(self):
+        root = ["unshare", "--user", "--map-root-user", "--uts", "true"]
+        if subprocess.run(root, capture_output=True).returncode:
+            self.skipTest("user namespaces are not allowed here")
         inst = self.make("alt")
         code = "import os, socket; print(socket.gethostname(), os.getuid())"
         result = app.subprocess.run([*app.host_name_prefix(inst), sys.executable, "-c", code],
