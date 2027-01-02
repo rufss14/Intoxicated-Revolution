@@ -31,6 +31,15 @@ simpler, and needs fewer programs.
 Everything else comes from Intoxicated: separate logins, live previews, groups, limits, volume and website
 links.
 
+## Known bug
+
+**Bee Swarm Simulator can stay on "Loading..." when the macro opens the game.** The game's own startup
+script crashes on a touch control that a computer does not have (`Thumbstick:35` in the log), and the
+F9 console then fills with errors. The cause is not known, and no fix is in yet.
+
+**Workaround:** press **Play** on the hidden desktop, join the game yourself in **View**, and start the
+macro once it has loaded. The game can stick again when the macro rejoins or changes servers.
+
 ## Set up the macro
 
 1. Install the macro yourself from its [releases](https://github.com/nosyliam/revolution-macro/releases).

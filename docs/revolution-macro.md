@@ -95,6 +95,7 @@ instance's name is the first part of its macro's identity, so each macro has a d
 
 | Problem | What to do |
 |---|---|
+| Bee Swarm Simulator stays on "Loading..." | A known bug with no fix yet. Join the game yourself in **View**, then start the macro. It can return when the macro changes servers |
 | The macro option is missing | Install the macro, then choose **With Revolution Macro** under **How Play starts it** |
 | The macro opens a Sober of its own on your desktop | You started the macro from your app menu. Close both, and start it with **Play with Revolution Macro** |
 | The macro never finds the game | Join Bee Swarm Simulator yourself, then press Start |
