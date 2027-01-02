@@ -76,7 +76,7 @@ Choose under **Run with** on the instance's page. If the macro does not play wit
 The macro only knows Sober. With Nightcap, Intoxicated Revolution therefore names the game's window "Sober"
 on the hidden desktop, and writes the line about the current server where Sober would. It also draws
 circles with the
-pointer, with a wheel step in and back, for 20 seconds while a game joins, because Bee Swarm Simulator otherwise stays on "Loading...". Nothing in
+pointer for 20 seconds while a game joins, and clicks the middle a few times, because Bee Swarm Simulator otherwise stays on "Loading...". Nothing in
 the game or the macro is changed. On a hidden desktop here, shift lock and first person with Nightcap stop
 turning at the edge of the screen.
 

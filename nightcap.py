@@ -160,25 +160,29 @@ def show_as_sober(inst):
 
 
 def show_mouse(inst, seconds=20):
-    """Draw circles with the pointer while a game is joining. Does not wait for it.
+    """Click and draw fast circles while a game is joining. Does not wait for it.
 
     Each game takes the player for a touch one until a mouse or key was used in it. Bee Swarm
     Simulator then turns on a thumbstick that does not exist without a touchscreen, its script
-    fails, and it says "Loading..." for good. Moving to and fro by one pixel was not enough to
-    stop that.
-
-    Nightcap also drops pointer movement while it takes its window not to have the focus, until
-    a button reaches it. So each circle begins with one wheel step in and one back, which click
-    nothing. Only for joining: this must not become an anti-AFK.
+    fails, and it says "Loading..." for good. What gets it through by hand is a click and then
+    fast circles against the clock. Nightcap drops movement while it takes its window not to
+    have the focus, until a button reaches it. The first click can come before the window takes
+    any input, so there is one a second for the first few. Only for joining: this must not become
+    an anti-AFK.
     """
     width, height = desktop.main_size(inst)
-    steps, radius, pause = 50, 100, 0.02  # one circle a second
-    circle = ["click", "4", "click", "5"]
+    middle = [str(width // 2), str(height // 2)]
+    steps, radius, pause, turns, clicks = 30, 100, 0.01, 3, 6  # three circles a second
+    circle = []
     for n in range(steps):
-        angle = 2 * math.pi * n / steps
+        angle = -2 * math.pi * n / steps  # the screen counts downwards, so this is against
         circle += ["mousemove", str(round(width / 2 + radius * math.cos(angle))),
                    str(round(height / 2 + radius * math.sin(angle))), "sleep", str(pause)]
-    desktop.execute(inst, ["xdotool", *circle * int(seconds / (steps * pause))], os.environ)
+    click = ["mousemove", *middle, "mousedown", "1", "sleep", "0.05", "mouseup", "1"]
+    args = []
+    for second in range(seconds):
+        args += (click if second < clicks else []) + circle * turns
+    desktop.execute(inst, ["xdotool", *args], os.environ)
 
 
 def joins(log, alive, pause=1, pattern=JOIN):
