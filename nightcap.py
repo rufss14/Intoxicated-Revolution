@@ -5,6 +5,7 @@ instance gets a runtime folder of its own, with only the parts a game needs. Nig
 not changed, and what it tells Roblox about the computer is left to Nightcap.
 """
 import calendar
+import math
 import os
 import re
 import shutil
@@ -159,17 +160,21 @@ def show_as_sober(inst):
 
 
 def show_mouse(inst, seconds=20):
-    """Move the pointer to and fro by one pixel while a game is joining. Does not wait for it.
+    """Draw circles with the pointer while a game is joining. Does not wait for it.
 
     Each game takes the player for a touch one until a mouse or key was used in it. Bee Swarm
     Simulator then turns on a thumbstick that does not exist without a touchscreen, its script
-    fails, and it says "Loading..." for good. Only for joining: this must not become an anti-AFK.
+    fails, and it says "Loading..." for good. Moving to and fro by one pixel was not enough to
+    stop that. Only for joining: this must not become an anti-AFK.
     """
     width, height = desktop.main_size(inst)
-    nudge = ["mousemove_relative", "1", "0", "sleep", "0.1",
-             "mousemove_relative", "--", "-1", "0", "sleep", "0.1"]
-    desktop.execute(inst, ["xdotool", "mousemove", str(width // 2), str(height // 2),
-                           *nudge * (seconds * 5)], os.environ)
+    steps, radius, pause = 50, 100, 0.02  # one circle a second
+    circle = []
+    for n in range(steps):
+        angle = 2 * math.pi * n / steps
+        circle += ["mousemove", str(round(width / 2 + radius * math.cos(angle))),
+                   str(round(height / 2 + radius * math.sin(angle))), "sleep", str(pause)]
+    desktop.execute(inst, ["xdotool", *circle * int(seconds / (steps * pause))], os.environ)
 
 
 def joins(log, alive, pause=1, pattern=JOIN):

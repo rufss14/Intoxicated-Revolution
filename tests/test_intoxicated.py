@@ -1129,8 +1129,11 @@ class Tests(unittest.TestCase):
         with mock.patch.object(desktop, "execute") as execute:
             nightcap.show_mouse(inst, seconds=1)
         cmd = execute.call_args.args[1]
-        self.assertEqual(cmd[:4], ["xdotool", "mousemove", "960", "540"])
-        self.assertEqual((cmd.count("1"), cmd.count("-1")), (5, 5))  # ends where it began
+        self.assertEqual(cmd[:4], ["xdotool", "mousemove", "1060", "540"])  # right of the middle
+        points = [(int(cmd[i + 1]), int(cmd[i + 2])) for i, a in enumerate(cmd) if a == "mousemove"]
+        self.assertEqual(len(points), 50)  # one circle a second
+        for x, y in points:
+            self.assertAlmostEqual(((x - 960) ** 2 + (y - 540) ** 2) ** 0.5, 100, delta=1)
 
     def test_macro_learns_the_server_of_nightcaps_game(self):
         log, alive = self.home / "log", mock.Mock(return_value=True)
