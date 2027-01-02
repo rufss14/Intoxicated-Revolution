@@ -74,10 +74,8 @@ Choose under **Run with** on the instance's page. If the macro does not play wit
 [report it](../CONTRIBUTING.md#reporting-a-bug), and use Sober for that instance meanwhile.
 
 The macro only knows Sober. With Nightcap, Intoxicated Revolution therefore names the game's window "Sober"
-on the hidden desktop, and writes the line about the current server where Sober would. To join a
-server, it opens Roblox's home page first, moves the pointer in circles and right-clicks there for a
-few seconds, then hands Nightcap the link, because Bee Swarm Simulator otherwise stays on
-"Loading...". Nothing in
+on the hidden desktop, and writes the line about the current server where Sober would. It also moves the
+pointer by one pixel while a game joins, because Bee Swarm Simulator otherwise stays on "Loading...". Nothing in
 the game or the macro is changed. On a hidden desktop here, shift lock and first person with Nightcap stop
 turning at the edge of the screen.
 

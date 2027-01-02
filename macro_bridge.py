@@ -25,7 +25,6 @@ import desktop
 import intoxicated as core
 import nightcap
 import sober
-import tuck
 
 # Runs inside the macro's sandbox. -I and -S skip what it does not need, as it runs often.
 STAND_IN = '''#!/usr/bin/python3 -IS
@@ -90,20 +89,11 @@ def understand(args, pid):
     return "answer", (1, "")
 
 
-def program_of(pid):
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as f:
-            return os.path.basename(f.read().split(b"\0")[0]).decode(errors="replace")
-    except OSError:
-        return ""
-
-
 class Bridge:
     # The macro starts capturing the game's window within a second of Start. If the window goes
     # during that, it shows "Capture failed". Once it captures, it reopens the game without a word.
     SETTLE = 3  # seconds
     RENAME = 2  # seconds between looks at a window that already has its name
-    HOME_WAIT = 60  # seconds to wait for Roblox's home page before joining anyway
 
     def __init__(self, inst):
         self.inst, self.busy, self.link = inst, threading.Lock(), None
@@ -170,53 +160,12 @@ class Bridge:
             if not self.inst.pid:
                 print("the macro opens the game", file=sys.stderr, flush=True)
                 self.forget_server()
-                self.start(link)
+                core.run(self.inst.name, link, macro=False)
                 self.link = link
             pid = self.inst.pid
         while pid and self.inst.pid == pid and self.alive():  # as "flatpak run" does
             time.sleep(0.2)
         return 0, ""
-
-    def start(self, link):
-        """Start the game. With Nightcap, join a link only after using the mouse on the home page.
-
-        Opened straight into Bee Swarm Simulator, it stays on "Loading...". See show_mouse().
-        """
-        if not link or self.inst.runtime != "nightcap":
-            core.run(self.inst.name, link, macro=False)
-            return
-        core.run(self.inst.name, macro=False)
-        deadline = time.monotonic() + self.HOME_WAIT
-        while not nightcap.home_page_ready(core.roblox_data.tail(self.inst.log)):
-            if not self.inst.pid or not self.alive():
-                raise core.Error("the game closed before its home page")
-            if time.monotonic() > deadline:
-                break  # perhaps Roblox changed what it logs; joining is still worth a try
-            time.sleep(0.5)
-        time.sleep(self.SETTLE)
-        try:
-            nightcap.show_mouse(self.inst)
-        except (core.Error, OSError) as e:
-            print(f"could not show the game a mouse: {e}", file=sys.stderr, flush=True)
-        self.join(link)
-
-    def join(self, link):
-        """Hand a link to the running game, as a website's Play button would.
-
-        Nightcap listens in the game's own mounts, so this has to run in its namespaces.
-        """
-        pid = next((p for p in tuck.descendants(self.inst.pid) if program_of(p) == "mocktail"), None)
-        if not pid:
-            raise core.Error("the game closed before it could join")
-        env = desktop.environment(self.inst, core.environment(self.inst))
-        env = nightcap.environment(self.inst, env, core.sound_id(self.inst))
-        # -p too: without its processes, /proc/self is missing and Nightcap finds no libraries.
-        sent = subprocess.run(["nsenter", "-t", str(pid), "-U", "-m", "-n", "-p",
-                               "--preserve-credentials",
-                               nightcap.PROGRAM, "--play", "--launch-uri", link], env=env,
-                              stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
-        if sent.returncode:  # not its output: it may hold the link, which can be private
-            raise core.Error(f"Nightcap did not take the link (exit status {sent.returncode})")
 
     def played(self):
         """Return when the macro last started playing, or None while it does not play."""
@@ -232,13 +181,11 @@ class Bridge:
         for over a minute.
         """
         pid, began = self.inst.pid, self.played()
-        # Not while open() is on the home page itself, on its way into a game.
-        if not pid or not began or self.busy.locked():
+        if not pid or not began:
             return
         time.sleep(self.SETTLE)
         # Not if the macro reopened it or stopped meanwhile. A new one may be joining a game.
-        if (self.inst.pid == pid and self.played() == began and not self.busy.locked()
-                and self.outside_game()):
+        if self.inst.pid == pid and self.played() == began and self.outside_game():
             self.handle(["flatpak", "kill", sober.APP_ID])
 
     def outside_game(self):
@@ -268,6 +215,14 @@ class Bridge:
                 print("the macro can see which server the game is on", file=sys.stderr, flush=True)
         except (core.Error, OSError) as e:
             print(f"could not follow the game's server: {e}", file=sys.stderr, flush=True)
+
+    def follow_opening(self):
+        """Show each game a mouse while it is joining. Bee Swarm Simulator needs one to load."""
+        for _ in nightcap.joins(self.inst.log, self.alive, 0.2, nightcap.OPENING):
+            try:
+                nightcap.show_mouse(self.inst)
+            except (core.Error, OSError) as e:
+                print(f"could not show the game a mouse: {e}", file=sys.stderr, flush=True)
 
     def held(self):
         """Return whether the user stopped the game since the macro last started playing."""
@@ -300,7 +255,8 @@ class Bridge:
 
         # It cannot change while this runs: that needs the desktop to be stopped.
         if self.inst.runtime == "nightcap":
-            threading.Thread(target=self.follow_server, daemon=True).start()
+            for follow in (self.follow_server, self.follow_opening):
+                threading.Thread(target=follow, daemon=True).start()
         server.settimeout(0.5)
         before = self.played()
         while self.alive():
