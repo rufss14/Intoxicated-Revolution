@@ -1129,14 +1129,18 @@ class Tests(unittest.TestCase):
         with mock.patch.object(desktop, "execute") as execute:
             nightcap.show_mouse(inst, seconds=1)
         cmd = execute.call_args.args[1]
-        self.assertEqual(cmd[:6], ["xdotool", "mousemove", "960", "540", "mousedown", "1"])
-        self.assertEqual((cmd.count("mousedown"), cmd.count("mouseup")), (1, 1))
+        self.assertEqual(cmd[:6], ["xdotool", "mousemove", "1060", "540", "mousedown", "1"])
+        self.assertEqual((cmd.count("mousedown"), cmd.count("mouseup")), (9, 9))
         points = [(int(cmd[i + 1]), int(cmd[i + 2])) for i, a in enumerate(cmd) if a == "mousemove"]
-        around = points[1:]
-        self.assertEqual(len(around), 90)  # three circles a second
-        for x, y in around:
+        self.assertEqual(len(points), 90)  # three circles a second
+        for x, y in points:
             self.assertAlmostEqual(((x - 960) ** 2 + (y - 540) ** 2) ** 0.5, 100, delta=1)
-        self.assertLess(around[1][1], around[0][1])  # up from the right: against the clock
+        self.assertLess(points[1][1], points[0][1])  # up from the right: against the clock
+
+        with (mock.patch.object(nightcap, "joins", return_value=iter("ab")),
+              mock.patch.object(nightcap, "show_mouse") as show):
+            bridge.follow_opening()  # one opening, logged twice
+        show.assert_called_once_with(inst)
 
     def test_macro_learns_the_server_of_nightcaps_game(self):
         log, alive = self.home / "log", mock.Mock(return_value=True)

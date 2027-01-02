@@ -160,29 +160,25 @@ def show_as_sober(inst):
 
 
 def show_mouse(inst, seconds=20):
-    """Click and draw fast circles while a game is joining. Does not wait for it.
+    """Click over and over while drawing fast circles as a game joins. Does not wait for it.
 
     Each game takes the player for a touch one until a mouse or key was used in it. Bee Swarm
     Simulator then turns on a thumbstick that does not exist without a touchscreen, its script
-    fails, and it says "Loading..." for good. What gets it through by hand is a click and then
-    fast circles against the clock. Nightcap drops movement while it takes its window not to
-    have the focus, until a button reaches it. The first click can come before the window takes
-    any input, so there is one a second for the first few. Only for joining: this must not become
+    fails, and it says "Loading..." for good. What gets it through by hand is spamming the left
+    button while drawing fast circles against the clock. Only for joining: this must not become
     an anti-AFK.
     """
     width, height = desktop.main_size(inst)
-    middle = [str(width // 2), str(height // 2)]
-    steps, radius, pause, turns, clicks = 30, 100, 0.01, 3, 6  # three circles a second
+    steps, radius, pause, turns, every = 30, 100, 0.01, 3, 10  # 3 circles and 9 clicks a second
     circle = []
     for n in range(steps):
         angle = -2 * math.pi * n / steps  # the screen counts downwards, so this is against
         circle += ["mousemove", str(round(width / 2 + radius * math.cos(angle))),
-                   str(round(height / 2 + radius * math.sin(angle))), "sleep", str(pause)]
-    click = ["mousemove", *middle, "mousedown", "1", "sleep", "0.05", "mouseup", "1"]
-    args = []
-    for second in range(seconds):
-        args += (click if second < clicks else []) + circle * turns
-    desktop.execute(inst, ["xdotool", *args], os.environ)
+                   str(round(height / 2 + radius * math.sin(angle)))]
+        if n % every == 0:  # held long enough for a frame to see it
+            circle += ["mousedown", "1", "sleep", "0.03", "mouseup", "1"]
+        circle += ["sleep", str(pause)]
+    desktop.execute(inst, ["xdotool", *circle * (seconds * turns)], os.environ)
 
 
 def joins(log, alive, pause=1, pattern=JOIN):

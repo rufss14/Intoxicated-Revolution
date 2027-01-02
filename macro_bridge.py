@@ -218,7 +218,12 @@ class Bridge:
 
     def follow_opening(self):
         """Show each game a mouse while it is joining. Bee Swarm Simulator needs one to load."""
+        last = None
         for _ in nightcap.joins(self.inst.log, self.alive, 0.2, nightcap.OPENING):
+            # Roblox logs one opening twice, and two of these at once would fight for the pointer.
+            if last is not None and time.monotonic() - last < 5:
+                continue
+            last = time.monotonic()
             try:
                 nightcap.show_mouse(self.inst)
             except (core.Error, OSError) as e:
