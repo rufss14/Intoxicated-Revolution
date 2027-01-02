@@ -1129,7 +1129,7 @@ class Tests(unittest.TestCase):
         with mock.patch.object(desktop, "execute") as execute:
             nightcap.show_mouse(inst, seconds=1)
         cmd = execute.call_args.args[1]
-        self.assertEqual(cmd[:4], ["xdotool", "mousemove", "1060", "540"])  # right of the middle
+        self.assertEqual(cmd[:5], ["xdotool", "click", "4", "click", "5"])  # wheel in and back
         points = [(int(cmd[i + 1]), int(cmd[i + 2])) for i, a in enumerate(cmd) if a == "mousemove"]
         self.assertEqual(len(points), 50)  # one circle a second
         for x, y in points:

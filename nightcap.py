@@ -165,11 +165,15 @@ def show_mouse(inst, seconds=20):
     Each game takes the player for a touch one until a mouse or key was used in it. Bee Swarm
     Simulator then turns on a thumbstick that does not exist without a touchscreen, its script
     fails, and it says "Loading..." for good. Moving to and fro by one pixel was not enough to
-    stop that. Only for joining: this must not become an anti-AFK.
+    stop that.
+
+    Nightcap also drops pointer movement while it takes its window not to have the focus, until
+    a button reaches it. So each circle begins with one wheel step in and one back, which click
+    nothing. Only for joining: this must not become an anti-AFK.
     """
     width, height = desktop.main_size(inst)
     steps, radius, pause = 50, 100, 0.02  # one circle a second
-    circle = []
+    circle = ["click", "4", "click", "5"]
     for n in range(steps):
         angle = 2 * math.pi * n / steps
         circle += ["mousemove", str(round(width / 2 + radius * math.cos(angle))),
