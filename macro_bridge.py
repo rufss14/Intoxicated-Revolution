@@ -210,7 +210,9 @@ class Bridge:
             raise core.Error("the game closed before it could join")
         env = desktop.environment(self.inst, core.environment(self.inst))
         env = nightcap.environment(self.inst, env, core.sound_id(self.inst))
-        sent = subprocess.run(["nsenter", "-t", str(pid), "-U", "-m", "-n", "--preserve-credentials",
+        # -p too: without its processes, /proc/self is missing and Nightcap finds no libraries.
+        sent = subprocess.run(["nsenter", "-t", str(pid), "-U", "-m", "-n", "-p",
+                               "--preserve-credentials",
                                nightcap.PROGRAM, "--play", "--launch-uri", link], env=env,
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
         if sent.returncode:  # not its output: it may hold the link, which can be private
