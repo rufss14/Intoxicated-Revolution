@@ -123,7 +123,7 @@ window.studio { background: var(--i-base); color: var(--i-fg); }
 
 .tile, .stage, .field-tile, .slider-tile {
   background: var(--i-section); color: var(--i-fg); border-radius: 20px;
-  transition: border-radius 220ms cubic-bezier(.3, 1.35, .5, 1), background 150ms,
+  transition: border-radius 450ms cubic-bezier(.4, 0, .2, 1), background 300ms,
               transform 180ms cubic-bezier(.3, 1.35, .5, 1);
 }
 button.tile { padding: 0; border: none; box-shadow: none; font-weight: normal; min-height: 64px; }
@@ -144,7 +144,7 @@ button.tile:disabled { opacity: 1; filter: opacity(.6); }
 .bars { color: var(--i-primary); }
 .field-tile, .slider-tile { padding: 14px; }
 
-.badge { color: var(--i-high); transition: color 150ms; }
+.badge { color: var(--i-high); transition: color 300ms; }
 .badge.on { color: var(--i-primary); }
 .badge-icon { color: var(--i-fg); }
 .on > .badge-icon { color: var(--i-on-primary); }
@@ -170,7 +170,7 @@ button.chip:checked { background: var(--i-primary); color: var(--i-on-primary); 
 
 .instance-card { border-radius: 30px; }
 .instance-card:focus-visible { outline: 2px solid var(--i-primary); outline-offset: 1px; }
-button.pin { opacity: 0; transition: opacity 150ms; }
+button.pin { opacity: 0; transition: opacity 300ms; }
 .instance-card:hover button.pin, .instance-card:focus-within button.pin, button.pin:checked {
   opacity: 1; }
 @keyframes rise { from { opacity: 0; transform: translateY(14px); }
@@ -186,9 +186,9 @@ button.pin { opacity: 0; transition: opacity 150ms; }
 """ + "".join(f".swatch.c-{n} {{ background: {c}; }}\n" for n, c in COLOURS.items())
 
 
-# Parts of a page arrive 18 ms apart.
+# Parts of a page arrive one after another.
 STYLE += "".join(
-    f".enter-{n} {{ animation: rise 280ms cubic-bezier(.22, 1, .36, 1) {n * 18}ms backwards; }}\n"
+    f".enter-{n} {{ animation: rise 500ms cubic-bezier(.4, 0, .2, 1) {n * 45}ms backwards; }}\n"
     for n in range(8))
 
 

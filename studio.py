@@ -12,20 +12,26 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GLib, GObject, Graphene, Gsk, Gtk, Pango, PangoCairo
 
 GAP = 10
-# Milliseconds, as the desktop shell times them (its config/Motion.qml). Things decelerate into
-# place, and nothing moves at rest. Adwaita jumps to the end if animations are turned off.
-ENTER, EXIT, MOVE, STAGGER, STAGGER_CAP = 280, 160, 260, 18, 160
+# Milliseconds. Things ease gently away and into place, and nothing moves at rest. Slower than
+# usual for an app, which felt sharp. Adwaita jumps to the end if animations are turned off.
+ENTER, EXIT, MOVE, STAGGER, STAGGER_CAP = 500, 320, 550, 45, 270
 
 
 def tween(widget, duration, step, done=None):
-    """Play step(0 to 1), slowing down towards the end."""
+    """Play step(0 to 1), starting and ending softly."""
     animation = Adw.TimedAnimation.new(widget, 0, 1, duration,
                                        Adw.CallbackAnimationTarget.new(step))
-    animation.set_easing(Adw.Easing.EASE_OUT_CUBIC)
+    animation.set_easing(Adw.Easing.EASE_IN_OUT_CUBIC)
     if done:
         animation.connect("done", lambda *_: done())
     animation.play()
     return animation
+
+
+def smooth(t):
+    """Ease 0 to 1 in and out."""
+    t = min(max(t, 0), 1)
+    return t * t * (3 - 2 * t)
 
 
 def fade_in(widget, duration=ENTER):
@@ -133,7 +139,7 @@ class Shape(Gtk.Widget):
         self.name, self.texture = shape, None
         self.now = self.start = radii(shape)
         self.animation = Adw.SpringAnimation.new(
-            self, 0, 1, Adw.SpringParams.new(0.65, 1, 400),
+            self, 0, 1, Adw.SpringParams.new(0.9, 1, 140),
             Adw.CallbackAnimationTarget.new(self.step))
 
     def set_shape(self, shape):
@@ -385,7 +391,7 @@ class CardGrid(Gtk.Widget):
         animation = Adw.TimedAnimation.new(
             card, start, end, duration + delay,
             Adw.CallbackAnimationTarget.new(lambda t: card.set_opacity(
-                start + (end - start) * max(0, (t * (duration + delay) - delay) / duration))))
+                start + (end - start) * smooth((t * (duration + delay) - delay) / duration))))
         animation.set_easing(Adw.Easing.LINEAR)
         animation.set_value_from(0)
         animation.set_value_to(1)
