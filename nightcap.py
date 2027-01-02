@@ -21,7 +21,6 @@ NAME = "Nightcap"
 PROGRAM = "mocktail"  # Nightcap kept the name of the project it comes from
 INSTALL = "package: nightcap-bin"
 JOIN = re.compile(r"[\w:.,-]+ \[FLog::Output\] ! Joining game '[0-9a-f-]{36}' place \d+ at [\d.]+")
-OPENING = re.compile(r"\S+ \[FLog::SingleSurfaceApp\] launchUGCGame: .*")  # 0.5 s before JOIN
 DATA, CACHE = Path(".local/share/mocktail"), Path(".cache/mocktail")
 CONFIG = Path(".config/mocktail/config.yaml")
 APP_DATA = DATA / "android/data/files/appData"
@@ -135,6 +134,10 @@ def ended_well(text):
     return bool(found) and found[-1] == "0"
 
 
+def home_page_ready(text):
+    return "[FLog::SingleSurfaceApp] returnToLuaApp: (stage:InitializedLuaApp)" in text
+
+
 def on_home_page(text):
     """Return whether a log ends on Roblox's home page. False if that is not certain."""
     pages = re.findall(r"^\[I/Roblox\] .*\[FLog::SingleSurfaceApp\] "
@@ -159,33 +162,30 @@ def show_as_sober(inst):
     return bool(fresh) or bool(xdotool("search", "--onlyvisible", "--classname", "^sober$").split())
 
 
-def show_mouse(inst, seconds=20):
-    """Click over and over while drawing fast circles as a game joins. Does not wait for it.
+def show_mouse(inst, seconds=3):
+    """Draw circles and right-click on Roblox's home page. Returns when done.
 
-    Each game takes the player for a touch one until a mouse or key was used in it. Bee Swarm
+    A game takes the player for a touch one if no mouse was used before joining it. Bee Swarm
     Simulator then turns on a thumbstick that does not exist without a touchscreen, its script
-    fails, and it says "Loading..." for good. What gets it through by hand is spamming the left
-    button while drawing fast circles against the clock. Only for joining: this must not become
-    an anti-AFK.
+    fails, and it says "Loading..." for good. The right button, because it opens nothing there.
+    Only before joining: this must not become an anti-AFK.
     """
     width, height = desktop.main_size(inst)
-    steps, radius, pause, turns, every = 30, 100, 0.01, 3, 10  # 3 circles and 9 clicks a second
+    steps, radius, pause, turns, every = 30, 100, 0.01, 3, 10
     circle = []
     for n in range(steps):
-        angle = -2 * math.pi * n / steps  # the screen counts downwards, so this is against
+        angle = 2 * math.pi * n / steps
         circle += ["mousemove", str(round(width / 2 + radius * math.cos(angle))),
                    str(round(height / 2 + radius * math.sin(angle)))]
         if n % every == 0:  # held long enough for a frame to see it
-            circle += ["mousedown", "1", "sleep", "0.03", "mouseup", "1"]
+            circle += ["mousedown", "3", "sleep", "0.03", "mouseup", "3"]
         circle += ["sleep", str(pause)]
     desktop.execute(inst, ["xdotool", *circle * (seconds * turns)], os.environ)
+    time.sleep(seconds * 1.5)  # xdotool is slower than its sleeps add up to
 
 
-def joins(log, alive, pause=1, pattern=JOIN):
-    """Yield Roblox's log line for each server it joins, starting with the current one.
-
-    With OPENING as the pattern, that is the line from just before it joins.
-    """
+def joins(log, alive, pause=1):
+    """Yield Roblox's log line for each server it joins, starting with the current one."""
     position = 0
     while alive():
         try:
@@ -199,7 +199,7 @@ def joins(log, alive, pause=1, pattern=JOIN):
         position += len(text[0]) + len(text[1])
         found = [line for line in (part.strip().removeprefix("[I/Roblox] ")
                                    for part in text[0].decode(errors="replace").splitlines())
-                 if pattern.fullmatch(line)]
+                 if JOIN.fullmatch(line)]
         if found:
             yield found[-1]
         time.sleep(pause)

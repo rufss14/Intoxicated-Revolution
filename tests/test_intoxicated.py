@@ -492,7 +492,8 @@ class Tests(unittest.TestCase):
 
         answers, a, b = [], "roblox://placeId=1", "roblox://placeId=2"
         opening = ["flatpak", "run", sober.APP_ID]
-        with (mock.patch.object(app, "run", run), mock.patch.object(app, "stop", stop)):
+        with (mock.patch.object(app, "run", run), mock.patch.object(app, "stop", stop),
+              mock.patch.object(bridge, "start", lambda link: app.run("alt", link, macro=False))):
             first = ask(*opening, a)
             ask(*opening, a)  # repeated while the window is still opening
             self.assertEqual(calls, [("run", "alt", a, False)])
@@ -1112,35 +1113,25 @@ class Tests(unittest.TestCase):
         inst.update(separate_desktop=True)
         self.assertEqual(nightcap.environment(inst, {}, "x")["SDL_VIDEO_X11_XINPUT2"], "0")
 
-    def test_games_see_a_mouse_only_while_they_join(self):
+    def test_macro_joins_from_the_home_page(self):
         inst = self.make("alt")
-        page = "[I/Roblox] 1Z,2,3,6 [FLog::SingleSurfaceApp] {}: (stage:LuaApp).\n"
-        inst.log.write_text(page.format("returnToLuaApp") + page.format("setStage"))
+        inst.update(separate_desktop=True)
         bridge = macro_bridge.Bridge(inst)
-        with (mock.patch.object(bridge, "alive", side_effect=[True, False]),
-              mock.patch.object(nightcap, "show_mouse") as show):
-            bridge.follow_opening()
-        show.assert_not_called()
-        inst.log.write_text(page.format("launchUGCGame"))
-        with (mock.patch.object(bridge, "alive", side_effect=[True, True, False]),
-              mock.patch.object(nightcap, "show_mouse", side_effect=app.Error("gone")) as show):
-            bridge.follow_opening()  # an error must not end it, or later games get no mouse
-        show.assert_called_once_with(inst)
-        with mock.patch.object(desktop, "execute") as execute:
+        bridge.SETTLE = 0
+        home = "[I/Roblox] 1Z,2,3,6 [FLog::SingleSurfaceApp] returnToLuaApp: (stage:InitializedLuaApp).\n"
+        link, steps = "roblox://placeId=1", []
+        with (mock.patch.object(app, "run",
+                                side_effect=lambda *a, **k: (inst.log.write_text(home), steps.append(a))),
+              mock.patch.object(nightcap, "show_mouse", side_effect=lambda i: steps.append("mouse")),
+              mock.patch.object(bridge, "join", side_effect=steps.append)):
+            bridge.start(link)
+        self.assertEqual(steps, [("alt",), "mouse", link])  # the link only after the mouse
+
+        with mock.patch.object(desktop, "execute") as execute, mock.patch.object(nightcap.time, "sleep"):
             nightcap.show_mouse(inst, seconds=1)
         cmd = execute.call_args.args[1]
-        self.assertEqual(cmd[:6], ["xdotool", "mousemove", "1060", "540", "mousedown", "1"])
-        self.assertEqual((cmd.count("mousedown"), cmd.count("mouseup")), (9, 9))
-        points = [(int(cmd[i + 1]), int(cmd[i + 2])) for i, a in enumerate(cmd) if a == "mousemove"]
-        self.assertEqual(len(points), 90)  # three circles a second
-        for x, y in points:
-            self.assertAlmostEqual(((x - 960) ** 2 + (y - 540) ** 2) ** 0.5, 100, delta=1)
-        self.assertLess(points[1][1], points[0][1])  # up from the right: against the clock
-
-        with (mock.patch.object(nightcap, "joins", return_value=iter("ab")),
-              mock.patch.object(nightcap, "show_mouse") as show):
-            bridge.follow_opening()  # one opening, logged twice
-        show.assert_called_once_with(inst)
+        self.assertEqual(cmd.count("mousedown"), 9)
+        self.assertEqual({cmd[i + 1] for i, a in enumerate(cmd) if a == "mousedown"}, {"3"})
 
     def test_macro_learns_the_server_of_nightcaps_game(self):
         log, alive = self.home / "log", mock.Mock(return_value=True)
