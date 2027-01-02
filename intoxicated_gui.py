@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Desktop app for Intoxicated. Instance logic lives in intoxicated.py and roblox_data.py."""
 import os
+import datetime
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,7 @@ import roblox_data
 import sober
 import studio
 import theme
+import tuck
 from theme import COLOURS
 from tray import Tray
 
@@ -39,7 +41,19 @@ LINK_TYPES = ("x-scheme-handler/roblox", "x-scheme-handler/roblox-player")
 NAME_HELP = "Use letters, digits, - or _ (32 at most), starting with a letter or digit."
 NORMAL_USE = 10  # seconds after the user's last input in which a stop is no surprise
 STILL = 60  # seconds without any change before a picture counts as frozen
-LAUNCHING = ("Waiting to start…", "Starting…")
+
+
+# mode -> (name, one line about it, icon)
+MODES = {
+    "window": ("Normal Window", "Opens on your screen, like any game", "crop_square"),
+    "tuck": ("Tucked Away", "Hidden, and as smooth as a window", "move_to_inbox"),
+    "desktop": ("Hidden Desktop", "Its own mouse and keyboard, out of your way",
+                "desktop_windows"),
+    "macro": ("With Revolution Macro", "A hidden desktop, with the macro on it", "smart_toy"),
+}
+
+
+SORT_NAMES = {"name": "By Name", "recent": "Last Played First", "running": "Running First"}
 
 
 def duration(seconds):
@@ -296,15 +310,17 @@ class PlayButton(Adw.Bin):
             return lambda: window.work(self.data.name, label, func, *args)
         for section in (
                 (("normal", "Play in a Normal Window",
-                  work("Starting…", core.play, False, False)),
-                 ("separate", "Play on a Separate Desktop",
-                  work("Starting…", core.play, True, False)),
+                  work("Starting…", core.play, "window")),
+                 ("tucked", "Play Tucked Away", work("Starting…", core.play, "tuck")),
+                 ("separate", "Play on a Hidden Desktop",
+                  work("Starting…", core.play, "desktop")),
                  ("with-macro", "Play with Revolution Macro",
-                  work("Starting…", core.play, True, True)),
+                  work("Starting…", core.play, "macro")),
                  ("link", "Join with a Link…", lambda: window.ask_link(self.data.name))),
                 (("view", "View Desktop", lambda: window.view_desktop(self.data.name)),
                  ("view-macro", "View Macro", work("Opening macro…", core.view_desktop, "side")),
-                 ("macro", "Start Revolution Macro", work("Starting macro…", core.start_macro))),
+                 ("macro", "Start Revolution Macro", work("Starting macro…", core.start_macro)),
+                 ("window", "Show or Hide the Window", lambda: window.toggle_window(self.data.name))),
                 (("mute", "Mute Game", lambda: window.set_muted(self.data.name, True)),
                  ("unmute", "Unmute Game", lambda: window.set_muted(self.data.name, False))),
                 (("restart", "Restart Game", work("Restarting…", core.restart)),
@@ -342,7 +358,10 @@ class PlayButton(Adw.Bin):
         self.group.lookup_action("join").set_enabled(not data.busy)
         for key, enabled in (
                 ("normal", idle and not data.desktop), ("separate", idle and able),
-                ("with-macro", idle and able and macro), ("link", not data.busy),
+                ("with-macro", idle and able and macro),
+                ("tucked", idle and not data.desktop and tuck.available()),
+                ("window", running and core.mode(data.meta) == "tuck" and tuck.available()),
+                ("link", not data.busy),
                 ("view", data.desktop and not data.busy),
                 ("view-macro", data.desktop and not data.busy and data.macro_open),
                 ("macro", running and data.desktop and macro and not data.macro_open),
@@ -357,13 +376,93 @@ class PlayButton(Adw.Bin):
         self.content.set_label("Stop" if running else "Play")
         self.content.set_icon_name("media-playback-stop-symbolic" if running
                                    else "media-playback-start-symbolic")
-        how = ""
-        if data.meta["separate_desktop"] and not running:
-            how = " with Revolution Macro" if data.meta["start_macro"] else " on Its Desktop"
+        how = "" if running else f" · {MODES[core.mode(data.meta)][0]}"
         self.button.set_tooltip_text(f"{'Stop' if running else 'Start'} {data.name}{how}")
         self.update_menu(data)
         self.set_sensitive(not data.busy)
         (self.button.remove_css_class if running else self.button.add_css_class)("suggested-action")
+
+
+# title -> (icon, name, what it does, what it is for, what to watch out for)
+HELP = (
+    ("Ways to Play", (
+        ("crop_square", "Normal Window", "The game opens on your screen.",
+         "Use it for the account you are playing yourself.",
+         "It takes your mouse and keyboard, like any game."),
+        ("move_to_inbox", "Tucked Away", "The same window, sent to a hidden Hyprland workspace. "
+         "The button on the card brings it back.",
+         "Use it for other accounts that should stay logged in and run smoothly.",
+         "Hyprland only. It shares your mouse and keyboard when shown. The first start stays on "
+         "screen, so that you can log in."),
+        ("desktop_windows", "Hidden Desktop", "The game gets a screen, pointer and keyboard of "
+         "its own. View shows it in a window.",
+         "Use it when nothing the game does may reach your own desktop.",
+         "View is a remote picture: less smooth than a window, and turning the camera is awkward. "
+         "F8 in View has full screen. A higher frame rate limit also makes View smoother."),
+        ("smart_toy", "With Revolution Macro", "A hidden desktop with the macro on it. Press Start "
+         "in the macro's window, and it opens the game itself.",
+         "Use it to let the macro play while you use your computer.",
+         "Your input to the game is blocked while it plays; F1 to F3 still work. Roblox may "
+         "moderate accounts that use macros."),
+        ("add_link", "Join with a Link", "Starts straight into a game or private server.",
+         "Save a link under a name, and it appears behind the arrow beside Play.",
+         "Anyone with a private server link can join, so keep it to yourself."),
+        ("play_arrow", "Start All", "Starts every instance shown, one after another.",
+         "Choose a group first to start only its instances.",
+         "Preferences sets the wait between starts. Only one Sober can run at a time."),
+    )),
+    ("Nightcap or Sober", (
+        ("sports_esports", "Nightcap", "Runs any number of games at once.",
+         "Use it unless you have a reason not to.", "Each program keeps a login of its own."),
+        ("science", "Sober", "Runs one game at a time.",
+         "For an account whose login is already in Sober.",
+         "Unstable here: with two, one crashes after a few minutes."),
+    )),
+)
+SHORTCUTS = (("Ctrl+N", "New instance"), ("Ctrl+F", "Search"), ("Ctrl+A", "Select all shown"),
+             ("Escape", "Clear the search, or leave selection"), ("Ctrl+,", "Preferences"),
+             ("F1", "This page"), ("Ctrl+Q", "Quit"))
+PROBLEMS = (
+    ("Missing textures or slow loading", "Clear Cache, on the instance's page."),
+    ("Roblox is broken in one instance", "Re-copy Roblox Files. The login is kept."),
+    ("Stuck at 60 FPS", "Raise the frame rate limit, then check the processor limit."),
+    ("Settings are greyed out", "Stop the instance, and its hidden desktop if it has one."),
+    ("Something else", "Report Problem saves the logs in one file. Nothing is sent."),
+)
+
+
+class HelpPage(Adw.NavigationPage):
+    def __init__(self):
+        super().__init__(title="Help", tag="help")
+        page = studio.Page(width=780)
+        for title, entries in HELP:
+            cards = []
+            for symbol, name, does, use, watch in entries:
+                card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
+                               css_classes=["field-tile"])
+                head = Gtk.Box(spacing=10)
+                badge = studio.Badge(symbol)
+                badge.set_on(True)
+                head.append(badge)
+                head.append(studio.label(name, "readout", wrap=True))
+                card.append(head)
+                card.append(studio.label(does, "strong", wrap=True))
+                card.append(studio.label(use, wrap=True))
+                card.append(studio.label(watch, "dim", "caption", wrap=True))
+                cards.append(card)
+            page.append(studio.Group(title, studio.tiles(*cards, min_tile=300, max_columns=2)))
+        for title, rows in (("Keyboard", SHORTCUTS), ("When Something Goes Wrong", PROBLEMS)):
+            tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8,
+                           css_classes=["field-tile"])
+            for first, second in rows:
+                row = Adw.WrapBox(child_spacing=12, line_spacing=2)
+                row.append(studio.label(first, "strong", wrap=True))
+                row.append(studio.label(second, "dim", wrap=True))
+                tile.append(row)
+            page.append(studio.Group(title, tile))
+        view = Adw.ToolbarView(content=page)
+        view.add_top_bar(Adw.HeaderBar())
+        self.set_child(view)
 
 
 class PreferencesPage(Adw.NavigationPage):
@@ -381,7 +480,7 @@ class PreferencesPage(Adw.NavigationPage):
                  "dock_to_bottom"),
                 ("notifications", "Notifications", "Tell me when an instance or macro stops unexpectedly",
                  "notifications"),
-                ("previews", "Live previews", "Show a small picture of each separate desktop",
+                ("previews", "Live previews", "Show a small picture of each hidden desktop",
                  "visibility"),
                 ("avatars", "Avatar pictures",
                  "Sends each account's user ID to Roblox to download its picture", "face")):
@@ -488,13 +587,23 @@ def dependency_tile(name, command):
     return tile
 
 
-class Card(Gtk.FlowBoxChild):
+class Card(Gtk.Box):
     def __init__(self, window, name):
-        super().__init__()
-        self.name, self.shown_state = name, None
+        super().__init__(css_classes=["instance-card"], focusable=True,
+                         accessible_role=Gtk.AccessibleRole.GROUP)
+        self.name, self.shown_state, self.pinned = name, None, False
+        click = Gtk.GestureClick()  # the card's own buttons take their clicks first
+        click.connect("released", lambda gesture, n, x, y: window.card_activated(self)
+                      if self.contains(x, y) else None)
+        self.add_controller(click)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self.pressed, window)
+        self.add_controller(keys)
+        self.update_property([Gtk.AccessibleProperty.LABEL], [name])
         self.avatar = studio.Avatar(72)
         self.preview, self.picture = preview_button(window, name, 200, 112)
-        self.image = Gtk.Stack(margin_bottom=6, vhomogeneous=False, hhomogeneous=False)
+        self.image = Gtk.Stack(margin_bottom=6, vhomogeneous=False, hhomogeneous=False,
+                               transition_type=Gtk.StackTransitionType.CROSSFADE)
         self.preview.set_halign(Gtk.Align.CENTER)
         self.image.add_child(self.avatar)
         self.image.add_child(self.preview)
@@ -503,6 +612,8 @@ class Card(Gtk.FlowBoxChild):
         heading = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
         heading.append(self.dot)
         heading.append(self.title)
+        self.mode, self.shown_mode = Gtk.Box(), None
+        heading.append(self.mode)
         self.account = Gtk.Label(css_classes=["dim"], ellipsize=Pango.EllipsizeMode.END)
         self.status = Gtk.Label()
         self.usage = Gtk.Label(css_classes=["caption", "dim", "numeric"],
@@ -514,16 +625,34 @@ class Card(Gtk.FlowBoxChild):
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, margin_top=10)
         buttons.append(self.button)
         buttons.append(self.view)
+        self.unhide = Gtk.Button(child=studio.icon("move_to_inbox"), css_classes=["circular"],
+                                 valign=Gtk.Align.CENTER,
+                                 tooltip_text=f"Show or Hide {name}'s Window")
+        self.unhide.connect("clicked", lambda *_: window.toggle_window(name))
+        buttons.append(self.unhide)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         for w in (self.image, heading, self.account, self.status, self.usage, buttons):
             box.append(w)
         self.check = Gtk.CheckButton(halign=Gtk.Align.END, valign=Gtk.Align.START, visible=False,
                                      tooltip_text=f"Select {name}")
         self.check.connect("toggled", lambda *_: window.selection_changed())
-        overlay = Gtk.Overlay(child=box, css_classes=["tile", "instance"], width_request=220)
+        self.pin = Gtk.ToggleButton(child=studio.icon("keep"), css_classes=["flat", "circular", "pin"],
+                                    halign=Gtk.Align.START, valign=Gtk.Align.START,
+                                    tooltip_text=f"Keep {name} at the Top")
+        self.pin.connect("toggled", lambda b: window.set_pinned(name, b.get_active()))
+        overlay = Gtk.Overlay(child=box, css_classes=["tile", "instance"], width_request=220,
+                              hexpand=True)
         overlay.add_overlay(self.check)
+        overlay.add_overlay(self.pin)
         self.frame = overlay
-        self.set_child(overlay)
+        self.append(overlay)
+
+    def pressed(self, _keys, key, _code, _state, window):
+        # Only for the card itself, not for a button inside it that has the focus.
+        if self.is_focus() and key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+            window.card_activated(self)
+            return True
+        return False
 
     def update(self, data, texture):
         window = self.button.window
@@ -534,6 +663,8 @@ class Card(Gtk.FlowBoxChild):
         state = (data.status, data.account_text, note, bool(data.pid), data.busy, data.desktop,
                  data.meta, texture, window.hint)
         preview = window.previews.textures.get(self.name)
+        self.pinned = data.meta["pinned"]
+        self.pin.set_active(self.pinned)
         self.show_preview(preview)
         self.button.data = data
         if state == self.shown_state:
@@ -544,12 +675,25 @@ class Card(Gtk.FlowBoxChild):
         self.avatar.update(data.account["display"] if data.account else data.name, texture, running)
         self.account.set_label(data.account_text)
         text, style = data.status
-        self.status.set_label("● " + text)
+        if self.status.get_label() != "● " + text:
+            self.status.set_label("● " + text)
+            studio.fade_in(self.status)
         self.status.set_css_classes(["status", style])
         self.usage.set_label(note)
         self.button.update(data)
         self.view.set_visible(data.desktop)
         self.view.set_sensitive(not data.busy)
+        mode = core.mode(data.meta)
+        self.unhide.set_visible(running and mode == "tuck" and tuck.available())
+        if mode != self.shown_mode:
+            self.shown_mode = mode
+            while child := self.mode.get_first_child():
+                self.mode.remove(child)
+            symbol = studio.icon(MODES[mode][2], "small")
+            symbol.set_tooltip_text(f"Play starts it: {MODES[mode][0]}")
+            symbol.add_css_class("dim")
+            if mode != "window":  # the usual one needs no mark
+                self.mode.append(symbol)
         # Long names are cut off on the card, and usage figures take the place of notes.
         self.set_tooltip_text("\n".join(filter(None, (data.name, data.account_text,
                                                       data.meta["notes"]))))
@@ -624,7 +768,8 @@ class InstancePage(Adw.NavigationPage):
         for widget in (self.build_overview(), self.build_problems(), self.build_desktop(data),
                        self.build_macro(data),
                        self.build_sound(data), self.build_settings(data),
-                       self.build_performance(data), self.build_details(data), self.build_repair()):
+                       self.build_performance(data), self.build_activity(), self.build_details(data),
+                       self.build_repair()):
             page.append(widget)
         view = Adw.ToolbarView(content=page)
         view.add_top_bar(Adw.HeaderBar())
@@ -633,7 +778,7 @@ class InstancePage(Adw.NavigationPage):
         self.remeasure()
 
     def build_overview(self):
-        self.avatar = studio.Avatar(132)
+        self.avatar = studio.Avatar(56)
         self.stage = studio.Stage(self.avatar)
         self.button = PlayButton(self.window)
         self.stage.actions.append(self.button)
@@ -642,6 +787,7 @@ class InstancePage(Adw.NavigationPage):
     def build_problems(self):
         self.problems = studio.Group("Last Session")
         self.problems.set_visible(False)
+        studio.fading(self.problems)
         self.problem_tiles = studio.tiles(min_tile=300, max_columns=1)
         self.problems.append(self.problem_tiles)
         return self.problems
@@ -656,10 +802,21 @@ class InstancePage(Adw.NavigationPage):
         hide.connect("clicked", lambda *_: self.save(preview=False))
         self.preview_row = Gtk.Overlay(child=self.preview, visible=False)
         self.preview_row.add_overlay(hide)
+        studio.fading(self.preview_row)
 
-        self.desktop = studio.SwitchTile("Separate desktop", "", "desktop_windows",
-                                         data.meta["separate_desktop"])
-        self.desktop.connect("notify::active", self.toggle_desktop)
+        # Only what this computer has, and what is already chosen.
+        have = {"tuck": tuck.available(), "macro": core.macro_installed()}
+        self.modes = [m for m in core.MODES if have.get(m, True) or m == core.mode(data.meta)]
+        self.how = studio.ChoiceDeck("How Play starts it", [MODES[m] for m in self.modes],
+                                     self.modes.index(core.mode(data.meta)))
+        # Greyed out on their own when programs are missing.
+        self.hidden_ways = [b for m, b in zip(self.modes, self.how.buttons)
+                            if m in ("desktop", "macro")]
+        self.desktop = self.hidden_ways[0]
+        self.how.connect("notify::selected", self.change_mode)
+        self.tucked = studio.ActionTile("Show or Hide the Window", "It runs on a hidden workspace",
+                                        "move_to_inbox",
+                                        lambda: self.window.toggle_window(self.name), arrow=False)
         self.view_button = studio.ActionTile("View", "", "visibility",
                                              lambda: self.window.view_desktop(self.name))
         self.stop_button = studio.ActionTile(
@@ -667,8 +824,11 @@ class InstancePage(Adw.NavigationPage):
             lambda: self.window.ask_stop_desktops([self.name]), danger=True, arrow=False)
         self.show_button = studio.ActionTile("Show Preview", "A live picture of it", "visibility",
                                              lambda: self.save(preview=True), arrow=False)
-        self.desktop_row = studio.tiles(self.view_button, self.stop_button, self.show_button)
+        self.desktop_row = studio.tiles(self.view_button, self.stop_button, self.show_button,
+                                        self.tucked)
         self.needed_row, self.shown_hint = None, ""
+        for part in (self.desktop_row, self.tucked):
+            studio.fading(part)
 
         self.runtime = studio.ChoiceDeck(
             "Run with", [(p.NAME, "Any number at once" if p is nightcap else "Unstable, one at once",
@@ -682,16 +842,11 @@ class InstancePage(Adw.NavigationPage):
             subtitle="The macro may not recognise the game on the smaller one")
         self.size.connect("notify::selected", lambda r, _: self.save(
             desktop_size=desktop.MAIN_SIZES[r.get_selected()]))
-        for widget in (self.preview_row, self.desktop, self.desktop_row, self.runtime, self.size):
+        for widget in (self.preview_row, self.how, self.desktop_row, self.runtime, self.size):
             group.append(widget)
         return group
 
     def build_macro(self, data):
-        self.macro = studio.SwitchTile(
-            "Also start Revolution Macro", "Blocks your input to the game while it plays. Roblox "
-            "may moderate accounts that use macros", "play_arrow", data.meta["start_macro"])
-        self.macro.connect("notify::active",
-                           lambda r, _: self.save(start_macro=r.get_active()))
         self.macro_mode = studio.SwitchTile(
             "Macro performance mode", "Lowest graphics and 30 FPS, the most the macro looks at. "
             "Turn it off if the macro misses things", "speed", data.meta["macro_mode"])
@@ -706,9 +861,10 @@ class InstancePage(Adw.NavigationPage):
                                            "content_copy")
         self.copy_tile.set_action_name("page.copy-macro")
         self.macro_group = studio.Group(
-            "Revolution Macro", self.macro, self.session,
+            "Revolution Macro", self.session,
             studio.tiles(self.macro_button, self.copy_tile, min_tile=240, max_columns=2),
-            self.macro_mode)
+            self.macro_mode, description="While it plays, your input to the game is blocked. "
+            "Roblox may moderate accounts that use macros.")
         return self.macro_group
 
     def build_sound(self, data):
@@ -799,6 +955,11 @@ class InstancePage(Adw.NavigationPage):
         notes = studio.FieldTile("Notes", data.meta["notes"], lambda text: self.save(notes=text),
                                  "What is this account for?", max_length=200)
         group.append(studio.tiles(colour, notes, min_tile=300, max_columns=2))
+        self.pinned = studio.SwitchTile("Keep at the Top", "Its card comes first", "keep",
+                                        data.meta["pinned"])
+        self.pinned.connect("notify::active",
+                            lambda r, _: self.window.set_pinned(self.name, r.get_active()))
+        group.append(self.pinned)
         self.links = studio.tiles(min_tile=220, max_columns=3)
         group.append(self.links)
         tools = []
@@ -845,21 +1006,38 @@ class InstancePage(Adw.NavigationPage):
 
     def measured(self, text):
         self.disk_text = text
-        self.show_stage()
+        self.show_activity()
 
     def show_stage(self):
         data = self.data
-        total = data.meta["playtime"]
-        if data.meta["session_open"]:
-            total += time.time() - data.meta["last_started"]
-        last = data.meta["last_started"]
-        played = duration(total).replace("under a minute", "< 1 min")
-        facts = [(played if last else "None yet", "Playtime"),
-                 (when(last) or "Never", "Last played"), (self.disk_text, "Disk use")]
         text, _ = data.status
         line = data.usage_text or ("Desktop still open" if data.desktop_left_open
                                    else data.meta["notes"])
-        self.stage.say(data.account_text, text, line, facts, on=bool(data.pid))
+        self.stage.say(data.account_text, text, line, on=bool(data.pid))
+
+    def build_activity(self):
+        self.chart = studio.Bars()
+        self.totals = studio.label("", "caption", "dim", wrap=True)
+        tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["field-tile"])
+        tile.append(studio.label("Hours played, last 14 days", "strong"))
+        tile.append(self.chart)
+        tile.append(self.totals)
+        return studio.Group("Activity", tile)
+
+    def show_activity(self):
+        data = self.data
+        days, total, last = data.meta["days"], data.meta["playtime"], data.meta["last_started"]
+        if data.meta["session_open"]:
+            days = core.add_days(days, last, time.time())
+            total += time.time() - last
+        today = datetime.date.today()
+        recent = [today - datetime.timedelta(n) for n in range(13, -1, -1)]
+        self.chart.set_values([(f"{day:%a} {day.day} {day:%b}", days.get(day.isoformat(), 0))
+                               for day in recent], duration)
+        self.totals.set_label(" · ".join((
+            f"{duration(total)} in all" if last else "Not played yet",
+            f"last played {when(last)}" if last else "never started",
+            f"{self.disk_text} on disk")))
 
     def update(self, data):
         self.data = data
@@ -867,7 +1045,9 @@ class InstancePage(Adw.NavigationPage):
         self.avatar.update(data.account["display"] if data.account else data.name,
                            self.window.texture(data), bool(data.pid))
         self.show_stage()
+        self.show_activity()
         self.button.update(data)
+        self.pinned.set_active(data.meta["pinned"])
 
         for action in self.stopped_actions:
             action.set_enabled(idle and not data.desktop)
@@ -956,7 +1136,9 @@ class InstancePage(Adw.NavigationPage):
             if self.needed_row:
                 self.desktop_group.append(self.needed_row)
         self.show_preview(self.window.previews.textures.get(self.name))
-        on = data.meta["separate_desktop"]
+        mode = core.mode(data.meta)
+        on = mode in ("desktop", "macro")
+        tucked = mode == "tuck" and bool(data.pid) and tuck.available()
         locked = data.pid or data.busy or data.desktop
         why = ("Stop the desktop to change this" if data.desktop
                else "Stop this instance to change this" if data.pid else "")
@@ -967,13 +1149,23 @@ class InstancePage(Adw.NavigationPage):
                                           if data.runtime == "sober"
                                           else "Any number can run together"))
         if not data.busy:
-            self.desktop.set_active(on)  # undoes a change that could not be saved
-        self.desktop.set_sensitive(not locked and (on or not hint))
-        self.desktop.set_subtitle(why or "Runs hidden, with its own pointer and keyboard")
+            self.how.set_selected(self.modes.index(mode))  # undoes what could not be saved
+        self.how.set_sensitive(not locked)
+        self.how.set_subtitle(why or {
+            "window": "Best for the game you are playing yourself",
+            "tuck": "For games in the background. Bring the window back at any time",
+            "desktop": "For a game that must not touch your mouse or keyboard. View is less smooth",
+            "macro": "The macro plays on its own desktop, while you use yours",
+        }[mode])
+        for button in self.hidden_ways:
+            button.set_sensitive(on or not hint)
         self.size.set_visible(on)
         self.size.set_sensitive(not locked)
+        self.size.set_subtitle("The macro may not recognise the game on the smaller one")
+        self.tucked.set_visible(tucked)
         self.update_macro(data, on)
-        self.desktop_row.set_visible(data.desktop or on)
+        self.desktop_row.set_visible(data.desktop or on or tucked)
+        self.view_button.set_visible(data.desktop or on)
         self.view_button.set_subtitle("Desktop open, using memory" if data.desktop
                                       else "Opens the desktop")
         self.view_button.set_sensitive(not data.busy)
@@ -985,8 +1177,6 @@ class InstancePage(Adw.NavigationPage):
 
     def update_macro(self, data, on):
         installed = core.macro_installed()
-        self.macro.set_active(data.meta["start_macro"])  # the Play menu changes it too
-        self.macro.set_visible(on and installed)
         self.session.set_visible(bool(data.macro_text))
         self.session.set_subtitle(data.macro_text)
         self.macro_button.set_visible(data.desktop and data.meta["start_macro"])
@@ -1012,10 +1202,11 @@ class InstancePage(Adw.NavigationPage):
     def save(self, **changes):
         self.window.attempt(lambda: self.inst.update(**changes))
 
-    def toggle_desktop(self, row, _):
-        if row.get_active() != self.inst.meta["separate_desktop"]:
+    def change_mode(self, row, _):
+        chosen = self.modes[row.get_selected()]
+        if chosen != core.mode(self.inst.meta):
             # Not on the UI thread: it may wait for another desktop that is starting.
-            self.window.work(self.name, "Saving…", core.set_separate_desktop, row.get_active())
+            self.window.work(self.name, "Saving…", core.set_mode, chosen)
 
     def set_option(self, key, value):
         if self.syncing:
@@ -1128,7 +1319,7 @@ class WallPage(Adw.NavigationPage):
                                                 hscrollbar_policy=Gtk.PolicyType.NEVER), "wall")
         self.stack.add_named(Adw.StatusPage(
             icon_name="video-display-symbolic", title="No Desktops Open",
-            description="Play on a separate desktop to see it here."), "none")
+            description="Play on a hidden desktop to see it here."), "none")
         view = Adw.ToolbarView(content=self.stack)
         view.add_top_bar(Adw.HeaderBar())
         self.set_child(view)
@@ -1181,10 +1372,12 @@ class Window(Adw.ApplicationWindow):
         super().__init__(application=app, title=APP_NAME, default_width=940, default_height=760,
                          width_request=360, height_request=400, css_classes=["studio"])
         self.busy, self.data, self.cards = {}, {}, {}
+        self.visible = []  # names of the cards shown, in order
         self.prefs = core.settings()
         self.hint = desktop_hint()
         self.selecting = False
         self.cancelled = set()  # instances to stop, or not start, once their launch step ends
+        self.launching = set()  # waiting or starting, so Stop can still cancel them
         self.avatars = Avatars(lambda: self.refresh())
         self.previews = Previews(self.show_preview)
         self.sound = ThreadPoolExecutor(max_workers=1)
@@ -1220,11 +1413,14 @@ class Window(Adw.ApplicationWindow):
         new.connect("clicked", lambda *_: self.ask_create())
         header.pack_start(new)
         menu = Gio.Menu()
-        for text, action in (("Preferences", "app.preferences"), ("Welcome Guide", "app.welcome"),
+        for text, action in (("Preferences", "app.preferences"), ("Help", "app.help"),
+                             ("Welcome Guide", "app.welcome"),
                              (f"About {APP_NAME}", "app.about"), ("Quit", "app.quit")):
             menu.append(text, action)
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu,
                                        tooltip_text="Main Menu", primary=True))
+        header.pack_end(Gtk.Button(icon_name="help-about-symbolic", action_name="app.help",
+                                   tooltip_text="Help (F1)"))
         self.select_button = Gtk.ToggleButton(icon_name="selection-mode-symbolic",
                                               tooltip_text="Select Instances")
         self.select_button.connect("toggled", lambda b: self.set_selecting(b.get_active()))
@@ -1235,7 +1431,7 @@ class Window(Adw.ApplicationWindow):
         header.pack_end(self.wall_button)
 
         page = studio.Page(width=1100)
-        self.stage = page.append(studio.Stage(studio.Badge("sports_esports", size=132, big=True)))
+        self.stage = page.append(studio.Stage(studio.Badge("sports_esports", size=44)))
         self.start_all = pill("Start All", lambda: self.start_together(self.shown()),
                               "suggested-action")
         self.stop_all = pill("Stop All", lambda: self.stop_many(self.shown()))
@@ -1246,17 +1442,27 @@ class Window(Adw.ApplicationWindow):
                                       tooltip_text="Search (Ctrl+F)")
         self.search.connect("search-changed", lambda *_: self.filter_cards())
         self.search.connect("stop-search", lambda entry: entry.set_text(""))
-        page.append(self.search)
+        self.search.set_hexpand(True)
+        order = Gio.Menu()
+        for key, text in SORT_NAMES.items():
+            order.append(text, f"win.sort::{key}")
+        menu_button = Gtk.MenuButton(icon_name="view-sort-descending-symbolic", menu_model=order,
+                                     tooltip_text="Sort Instances")
+        self.sort = Gio.SimpleAction.new_stateful(
+            "sort", GLib.VariantType("s"), GLib.Variant("s", self.prefs["sort"]))
+        self.sort.connect("activate", self.change_sort)
+        self.add_action(self.sort)
+        bar = Gtk.Box(spacing=8)
+        bar.append(self.search)
+        bar.append(menu_button)
+        page.append(bar)
         self.group_names = [None]
         self.group = page.append(studio.ChoiceDeck("", [("All instances", "", "")], chips=True))
         self.group.connect("notify::selected", lambda *_: self.filter_cards())
 
-        self.flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
-                                valign=Gtk.Align.START, activate_on_single_click=True,
-                                min_children_per_line=1, max_children_per_line=4,
-                                row_spacing=10, column_spacing=10, css_classes=["card-grid"])
-        self.flow.connect("child-activated", self.card_activated)
-        self.results = Gtk.Stack(vhomogeneous=False)
+        self.flow = studio.CardGrid()
+        self.results = Gtk.Stack(vhomogeneous=False,
+                                 transition_type=Gtk.StackTransitionType.CROSSFADE)
         self.results.add_named(self.flow, "cards")
         self.results.add_named(Adw.StatusPage(
             icon_name="system-search-symbolic", title="No Results Found",
@@ -1279,7 +1485,7 @@ class Window(Adw.ApplicationWindow):
             line.set_xalign(0.5)
             empty.append(line)
         empty.append(create)
-        self.stack = Gtk.Stack()
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
         self.stack.add_named(empty, "empty")
         self.stack.add_named(page, "grid")
 
@@ -1334,11 +1540,11 @@ class Window(Adw.ApplicationWindow):
         self.keep_sound()
         for name in set(self.cards) - set(self.data):
             self.flow.remove(self.cards.pop(name))
-        for n, name in enumerate(self.data):
+        for name in self.data:
             if name not in self.cards:
                 self.cards[name] = card = Card(self, name)
                 card.check.set_visible(self.selecting)
-                self.flow.insert(card, n)
+                self.flow.add(card)
             self.cards[name].update(self.data[name], self.texture(self.data[name]))
         self.stack.set_visible_child_name("grid" if self.data else "empty")
         self.select_button.set_sensitive(bool(self.data))
@@ -1380,7 +1586,7 @@ class Window(Adw.ApplicationWindow):
             # Small pictures need no more than a few a second: each costs a copy and an upload.
             if page is self.main_page:
                 card = self.cards.get(data.name)
-                return None if card and not card.get_visible() else (2, slower / 5)
+                return None if card and data.name not in self.visible else (2, slower / 5)
             if isinstance(page, WallPage):
                 return 1, slower / 5
             if getattr(page, "name", None) == data.name:
@@ -1589,25 +1795,44 @@ class Window(Adw.ApplicationWindow):
         group = self.group_names[index] if index < len(self.group_names) else None
         members = self.prefs["groups"].get(group)
         query = self.search.get_text().lower()
-        for name, card in self.cards.items():
+
+        def matches(name):
             data = self.data[name]
             text = f"{name} {data.account_text} {data.meta['notes']}".lower()
-            card.set_visible((members is None or name in members) and query in text)
+            return (members is None or name in members) and query in text
+
+        def rank(name):
+            data, order = self.data[name], self.prefs["sort"]
+            return (not data.meta["pinned"],
+                    -data.meta["last_started"] if order == "recent" else 0,
+                    not data.pid if order == "running" else False, name.lower())
+
+        self.visible = sorted((n for n in self.cards if n in self.data and matches(n)), key=rank)
+        self.flow.arrange([self.cards[n] for n in self.visible])
         shown = [self.data[n] for n in self.shown()]
         self.results.set_visible_child_name("cards" if shown else "none")
         self.start_all.set_sensitive(any(not d.pid and not d.busy for d in shown))
-        self.stop_all.set_sensitive(any(d.busy in LAUNCHING if d.busy else d.pid for d in shown))
+        self.stop_all.set_sensitive(any(d.name in self.launching if d.busy else d.pid for d in shown))
         self.show_summary(group, shown)
 
     def shown(self):
-        return [n for n, card in self.cards.items() if card.get_visible() and n in self.data]
+        return [n for n in self.visible if n in self.data]
+
+    def change_sort(self, action, value):
+        action.set_state(value)
+        self.set_prefs(sort=value.get_string())
+
+    def set_pinned(self, name, on):
+        data = self.data.get(name)
+        if data and data.meta["pinned"] != on:
+            self.attempt(lambda: core.Instance(name).update(pinned=on))
 
     def open_instance(self, name):
         if name in self.data:
             self.nav.pop_to_tag("main")
             self.nav.push(InstancePage(self, self.data[name]))
 
-    def card_activated(self, _flow, card):
+    def card_activated(self, card):
         if self.selecting:
             card.check.set_active(not card.check.get_active())
         else:
@@ -1737,6 +1962,8 @@ class Window(Adw.ApplicationWindow):
         failed = {}
 
         def show(name, result):
+            if result is not None:
+                self.launching.discard(name)
             if name in self.cancelled and result is not None:
                 self.cancelled.discard(name)
                 self.busy.pop(name, None)
@@ -1752,23 +1979,34 @@ class Window(Adw.ApplicationWindow):
                     failed[name] = result
                 self.refresh()
 
+        def step(name, text):
+            if name in self.launching:  # not one that is being cancelled
+                self.busy[name] = text
+                self.refresh()
+
         def done(error):
+            self.launching.difference_update(names)
             if error or failed:
                 self.show_error(error or "\n".join(f"{n}: {e}" for n, e in failed.items()))
 
         delay = self.prefs["launch_delay"]
+        self.launching.update(names)
         self.background(names, "Waiting to start…", lambda: core.start_many(
             names, delay, lambda n, r: GLib.idle_add(show, n, r),
-            lambda n: n in self.cancelled), done)
+            lambda n: n in self.cancelled, lambda n, t: GLib.idle_add(step, n, t)), done)
 
     def stop_many(self, names):
         for name in names:
-            if self.busy.get(name) in LAUNCHING:
+            if name in self.launching:
+                self.launching.discard(name)
                 self.cancelled.add(name)
                 self.busy[name] = "Cancelling…"
             elif name in self.data and self.data[name].pid:
                 self.work(name, "Stopping…", core.stop)
         self.refresh()
+
+    def toggle_window(self, name):
+        self.attempt(lambda: tuck.toggle(core.Instance(name)))
 
     def view_desktop(self, name):
         self.work(name, "Opening desktop…", core.view_desktop)
@@ -1837,10 +2075,11 @@ class Window(Adw.ApplicationWindow):
 
     def ask_create(self):
         names = list(self.data)
-        source = studio.ChoiceDeck(
-            "Copy settings from",
-            [(n, "", "") for n in (core.RUNTIMES[core.default_runtime()].NAME, *names)],
-            chips=True)
+        program = core.RUNTIMES[core.default_runtime()].NAME
+        choices = [(program, "Your own settings", "sports_esports"),
+                   *((n, self.data[n].account_text, "content_copy") for n in names)]
+        # Pictures while they fit in the dialog.
+        source = studio.ChoiceDeck("Copy settings from", choices, chips=len(choices) > 4)
         source.set_margin_top(12)
         picker = ColourPicker("")
 
@@ -1963,7 +2202,7 @@ class Window(Adw.ApplicationWindow):
                 dependency_tile("Sober (optional, unstable)",
                                 "" if sober.installed() else sober.INSTALL),
                 dependency_tile("pasta", "" if shutil.which("pasta") else install_hint("passt")),
-                dependency_tile("Separate desktops (optional)", desktop_hint()),
+                dependency_tile("Hidden desktops (optional)", desktop_hint()),
                 dependency_tile("Muting and volume (optional)",
                                 "" if shutil.which("pactl") else "Install pactl"),
                 dependency_tile("Revolution Macro (optional)", "" if core.macro_installed() else
@@ -2003,6 +2242,11 @@ class Window(Adw.ApplicationWindow):
         dialog.connect("closed", lambda *_: self.set_prefs(welcomed=True))
         dialog.present(self)
         return GLib.SOURCE_REMOVE
+
+    def show_help(self):
+        if not isinstance(self.nav.get_visible_page(), HelpPage):
+            self.nav.pop_to_tag("main")
+            self.nav.push(HelpPage())
 
     def show_preferences(self):
         if isinstance(self.nav.get_visible_page(), PreferencesPage):
@@ -2061,21 +2305,19 @@ class Window(Adw.ApplicationWindow):
 
     def show_summary(self, group, shown):
         running = [d for d in shown if d.pid]
-        facts = []
-        if memory := sum(d.usage[1] for d in running if d.usage):
-            facts.append((size(memory), "Memory"))
-        if cpu := [d.cpu for d in running if d.cpu is not None]:
-            facts.append((f"{sum(cpu):.0f}%", "Processor"))
         parts = [f"{len(shown)} instance{'' if len(shown) == 1 else 's'}"]
         for text, count in (("needs setup", sum(not d.ready and not d.pid for d in shown)),
                             ("closed unexpectedly",
                              sum(d.meta["unexpected"] and not d.pid for d in shown))):
             if count:
                 parts.append(f"{count} {text}")
+        if memory := sum(d.usage[1] for d in running if d.usage):
+            parts.insert(1, size(memory))
+        if cpu := [d.cpu for d in running if d.cpu is not None]:
+            parts.insert(2 if memory else 1, f"{sum(cpu):.0f}% CPU")
         self.stage.art.set_on(bool(running))
-        self.stage.say(group or "All instances",
-                       f"{len(running)} running" if running else "Nothing running",
-                       " · ".join(parts), facts, on=bool(running))
+        self.stage.say(group or "", f"{len(running)} running" if running else "Nothing running",
+                       " · ".join(parts), on=bool(running))
 
     def select_all(self, *_):
         """Select all that are shown. Returns whether the key was used."""
@@ -2127,6 +2369,7 @@ class App(Adw.Application):
         for name, callback in (("about", self.show_about), ("quit", lambda *_: self.leave()),
                                ("preferences", lambda *_: self.window().show_preferences()),
                                ("welcome", lambda *_: self.window().show_welcome()),
+                               ("help", lambda *_: self.shortcut(Window.show_help)),
                                ("new-instance", lambda *_: self.shortcut(Window.ask_create)),
                                ("find", lambda *_: self.shortcut(Window.find))):
             action = Gio.SimpleAction(name=name)
@@ -2136,6 +2379,7 @@ class App(Adw.Application):
         log.connect("activate", self.view_log)
         self.add_action(log)
         self.set_accels_for_action("app.quit", ["<Control>q"])
+        self.set_accels_for_action("app.help", ["F1"])
         self.set_accels_for_action("app.preferences", ["<Control>comma"])
         self.set_accels_for_action("app.new-instance", ["<Control>n"])
         self.set_accels_for_action("app.find", ["<Control>f"])

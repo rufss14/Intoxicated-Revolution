@@ -35,7 +35,7 @@ links.
 
 1. Install the macro yourself from its [releases](https://github.com/nosyliam/revolution-macro/releases).
    This repository contains no macro files.
-2. On an instance's page, turn on **Separate desktop** and **Also start Revolution Macro**.
+2. On an instance's page, choose **With Revolution Macro** under **How Play starts it**.
 3. Press **Play**, then press **Start** in the macro's window. It opens the game itself.
 
 Always start the macro from here. Started from your app menu, it controls your real mouse and opens a Sober of
@@ -70,7 +70,7 @@ these programs:
 | Needed for | Programs |
 |---|---|
 | Everything | [Nightcap](https://github.com/CoderDayton/nightcap), `pasta`, Python 3.10 or newer, PyGObject, GTK 4, libadwaita 1.6 or newer |
-| Separate desktops | sway, Xwayland, openbox, wayvnc, TigerVNC, xrandr, xdotool |
+| Hidden desktops | sway, Xwayland, openbox, wayvnc, TigerVNC, xrandr, xdotool |
 | Usage figures and limits | systemd |
 | The macro | Flatpak, and [Revolution Macro](https://github.com/nosyliam/revolution-macro/releases) |
 | Sober, optional | [Sober](https://flathub.org/apps/org.vinegarhq.Sober) from Flathub |
@@ -80,7 +80,7 @@ On Arch:
 ```bash
 yay -S nightcap-bin
 sudo pacman -S --needed passt python-gobject gtk4 libadwaita
-sudo pacman -S --needed sway xorg-xwayland openbox wayvnc tigervnc xorg-xrandr xdotool  # separate desktops
+sudo pacman -S --needed sway xorg-xwayland openbox wayvnc tigervnc xorg-xrandr xdotool  # hidden desktops
 ```
 
 Then, in a copy of this repository:
@@ -117,7 +117,7 @@ flowchart LR
   subgraph a [Instance in a normal window]
     n1[Private network] --> s1[Nightcap with its own home folder]
   end
-  subgraph b [Instance on a separate desktop]
+  subgraph b [Instance on a hidden desktop]
     d[Hidden sway and Xwayland] --> n2[Private network] --> s2[Nightcap with its own home folder]
     d --> m[Revolution Macro, optional]
   end

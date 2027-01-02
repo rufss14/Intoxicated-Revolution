@@ -6,6 +6,7 @@ Sober (sober.py), of which only one can run at a time.
 """
 import argparse
 import copy
+import datetime
 import fcntl
 import json
 import os
@@ -23,6 +24,7 @@ import macro_data
 import nightcap
 import roblox_data
 import sober
+import tuck
 from desktop import Error, start_time
 
 MACRO_ID = macro_data.MACRO_ID
@@ -54,6 +56,7 @@ DEFAULT_SETTINGS = {
     "previews": True,
     "previous_handlers": {},  # set while Intoxicated handles Roblox links
     "welcomed": False,
+    "sort": "name",  # one of SORTS, for the app's cards. Pinned instances come first
 }
 DEFAULT_META = {
     "colour": "", "notes": "", "cpu_limit": 0, "memory_limit": 0,  # cores, GiB; 0 = no limit
@@ -70,8 +73,26 @@ DEFAULT_META = {
     "links": {},  # name -> Roblox link, for games and private servers
     "pending_fps": 0,  # frame-rate cap to apply at the next start; 0 = none
     "playtime": 0, "last_started": 0, "last_ended": 0,
+    "days": {},  # "2027-01-02" -> seconds played, for the last KEPT_DAYS that have any
+    "pinned": False,
+    "tuck_away": False,  # without separate_desktop: hide its window; see tuck.py
     "session_open": False, "session_boot": "", "stop_requested": False, "unexpected": False,
 }
+
+SORTS = ("name", "recent", "running")
+KEPT_DAYS = 60
+
+
+def add_days(days, start, end):
+    """Add the time from start to end to days, split at each local midnight."""
+    days = dict(days)
+    while start < end:
+        day = datetime.date.fromtimestamp(start)
+        midnight = time.mktime((day + datetime.timedelta(1)).timetuple())
+        part = min(end, midnight) - start
+        days[day.isoformat()] = days.get(day.isoformat(), 0) + int(part)
+        start += part
+    return {day: days[day] for day in sorted(days)[-KEPT_DAYS:]}
 
 
 # path -> (what identifies this version of the file, its contents). The app asks for the same
@@ -216,7 +237,8 @@ class Instance:
                  or not self.ready  # it never got past the first start
                  or self.program.ended_well(roblox_data.tail(self.log, 65536)))
         self.update(session_open=False, unexpected=not clean, last_ended=int(ended),
-                    playtime=meta["playtime"] + int(ended - meta["last_started"]))
+                    playtime=meta["playtime"] + int(ended - meta["last_started"]),
+                    days=add_days(meta["days"], meta["last_started"], ended))
         return "clean" if clean else "unexpected"
 
     @property
@@ -476,8 +498,11 @@ def startable(names):
     return chosen, skipped
 
 
-def run(name, uri=None, macro=True):
-    """Start an instance. macro=False leaves Revolution Macro alone even if it is chosen."""
+def run(name, uri=None, macro=True, step=lambda text: None):
+    """Start an instance. macro=False leaves Revolution Macro alone even if it is chosen.
+
+    step is told what is being done, as the start goes along.
+    """
     inst = Instance(name).require()
     with starting(inst):
         if inst.pid:
@@ -489,8 +514,12 @@ def run(name, uri=None, macro=True):
                 raise Error(str(e)) from None
         require_free(inst)
         with_macro = macro and inst.meta["separate_desktop"] and inst.meta["start_macro"]
-        start_game(inst, uri)
+        start_game(inst, uri, step)
+        # Not before it was set up: the user has to see the first window to log in.
+        if mode(inst.meta) == "tuck" and inst.ready and tuck.available():
+            tuck.watch_in_background(name)
     if with_macro:
+        step("Starting Revolution Macro…")
         try:
             start_macro(name)
         except (Error, OSError) as e:
@@ -502,10 +531,11 @@ def session_started(inst):
                 stop_requested=False, unexpected=False)
 
 
-def start_game(inst, uri):
+def start_game(inst, uri, step):
     name, program = inst.name, inst.program
     command = program.command(inst, uri, sound_id(inst))
     inst.settle()
+    step("Preparing files…")  # a new or repaired instance copies hundreds of megabytes
     seed(inst)  # Roblox's files may be missing, as in one that an earlier version ran with Sober
     if inst.meta["pending_fps"]:
         inst.apply_fps(inst.meta["pending_fps"])
@@ -514,12 +544,14 @@ def start_game(inst, uri):
 
     env = environment(inst)
     if inst.meta["separate_desktop"]:
+        step("Opening desktop…")
         desktop.start(inst)
         (desktop.folder(inst) / STOPPED).unlink(missing_ok=True)
         env = desktop.environment(inst, env)
 
     env = program.environment(inst, env, sound_id(inst))
     cmd = scope_prefix(inst) + network_prefix(program.root_prefix(inst)) + command
+    step(f"Starting {program.NAME}…")
     with open(inst.log, "w") as log:
         proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=log,
                                 stderr=subprocess.STDOUT, start_new_session=True)
@@ -534,11 +566,13 @@ def start_game(inst, uri):
     raise Error(f"{program.NAME} did not start: {lines[-1] if lines else 'no error message'}")
 
 
-def start_many(names, delay, progress, cancelled=lambda name: False):
+def start_many(names, delay, progress, cancelled=lambda name: False,
+               step=lambda name, text: None):
     """Start instances one after another, carrying on past failures.
 
     Calls progress(name, None) before each start and progress(name, result) after it,
     where result is True, False if cancelled(name) said to skip it, or the exception.
+    step(name, text) is told what each start is doing.
     """
     started = False
     for name in names:
@@ -551,7 +585,7 @@ def start_many(names, delay, progress, cancelled=lambda name: False):
         progress(name, None)
         started = True
         try:
-            run(name)
+            run(name, step=lambda text: step(name, text))
         except Exception as e:
             progress(name, e)
         else:
@@ -712,12 +746,31 @@ def set_separate_desktop(name, on):
         inst.require_closed().update(separate_desktop=on)
 
 
-def play(name, separate, macro, uri=None):
+# How Play starts an instance. "macro" is a hidden desktop with Revolution Macro on it.
+MODES = ("window", "tuck", "desktop", "macro")
+
+
+def mode(meta):
+    if meta["separate_desktop"]:
+        return "macro" if meta["start_macro"] else "desktop"
+    return "tuck" if meta["tuck_away"] else "window"
+
+
+def set_mode(name, chosen):
+    if chosen not in MODES:
+        raise Error(f"choose {', '.join(MODES)}")
+    hidden = chosen in ("desktop", "macro")
+    set_separate_desktop(name, hidden)
+    # Left alone in a window, where the macro cannot run, so that it is still chosen later.
+    if hidden:
+        Instance(name).update(start_macro=chosen == "macro")
+    Instance(name).update(tuck_away=chosen == "tuck")
+
+
+def play(name, chosen, uri=None, step=lambda text: None):
     """Start an instance in a chosen way, and remember that way for next time."""
-    set_separate_desktop(name, separate)
-    if separate:
-        Instance(name).update(start_macro=macro)
-    run(name, uri)
+    set_mode(name, chosen)
+    run(name, uri, step=step)
 
 
 def start_desktop(name):

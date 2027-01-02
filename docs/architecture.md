@@ -258,6 +258,7 @@ in `pending_fps` and is written at a later start.
 | `roblox_data.py` | Reads and edits Roblox's files: frame rate, account, usage, logs, links, avatars |
 | `intoxicated_gui.py` | GTK 4 and libadwaita app |
 | `studio.py` | The app's widgets: tiles, decks, sliders and the top of a page |
+| `tuck.py` | Tuck Away: moves a normal window to a hidden Hyprland workspace |
 | `theme.py` | Colours, from pywal when it is there, and CSS |
 | `tests/screenshots.py` | Takes pictures of the app with made-up accounts. Those in `docs/images` are real |
 | `tray.py` | Tray icon: StatusNotifierItem and DBusMenu over D-Bus, since GTK 4 has no tray API |

@@ -12,6 +12,32 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GLib, GObject, Graphene, Gsk, Gtk, Pango, PangoCairo
 
 GAP = 10
+# Milliseconds, as the desktop shell times them (its config/Motion.qml). Things decelerate into
+# place, and nothing moves at rest. Adwaita jumps to the end if animations are turned off.
+ENTER, EXIT, MOVE, STAGGER, STAGGER_CAP = 280, 160, 260, 18, 160
+
+
+def tween(widget, duration, step, done=None):
+    """Play step(0 to 1), slowing down towards the end."""
+    animation = Adw.TimedAnimation.new(widget, 0, 1, duration,
+                                       Adw.CallbackAnimationTarget.new(step))
+    animation.set_easing(Adw.Easing.EASE_OUT_CUBIC)
+    if done:
+        animation.connect("done", lambda *_: done())
+    animation.play()
+    return animation
+
+
+def fade_in(widget, duration=ENTER):
+    """Fade the widget in now, if it can be seen."""
+    if widget.get_mapped():
+        tween(widget, duration, widget.set_opacity)
+
+
+def fading(widget):
+    """Make the widget fade in every time it appears."""
+    widget.connect("map", fade_in)
+    return widget
 
 
 # --- icons ---
@@ -34,7 +60,9 @@ FALLBACK_ICONS = {
     "description": "text-x-generic-symbolic", "cleaning_services": "edit-clear-all-symbolic",
     "download": "folder-download-symbolic", "photo_camera": "camera-photo-symbolic",
     "memory": "drive-harddisk-symbolic", "speed": "power-profile-performance-symbolic",
-    "chevron_right": "go-next-symbolic", "remove": "list-remove-symbolic",
+    "chevron_right": "go-next-symbolic",
+    "crop_square": "window-maximize-symbolic", "smart_toy": "system-run-symbolic", "keep": "view-pin-symbolic", "move_to_inbox": "go-down-symbolic",
+    "add_link": "insert-link-symbolic", "remove": "list-remove-symbolic",
 }
 
 
@@ -268,6 +296,10 @@ class Page(Gtk.ScrolledWindow):
                          hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
 
     def append(self, child):
+        # The first screenful rises in, one part after another, when the page is opened.
+        count = len(list(TileLayout.children(self.box)))
+        if count < 8:
+            child.add_css_class(f"enter-{count}")
         self.box.append(child)
         return child
 
@@ -297,80 +329,277 @@ class Group(Gtk.Box):
         self.description.set_visible(bool(text))
 
 
+class CardGrid(Gtk.Widget):
+    """Equal cards in as many columns as fit. They slide to new places, and fade in and out."""
+
+    def __init__(self, min_card=220, max_columns=4):
+        super().__init__(hexpand=True, valign=Gtk.Align.START)
+        self.min_card, self.max_columns = min_card, max_columns
+        self.cards, self.order = [], []
+        self.places, self.starts, self.alpha = {}, {}, {}
+        self.progress, self.animation, self.columns, self.width = 1, None, 0, 0
+
+    def add(self, card):
+        card.set_parent(self)
+        card.set_child_visible(False)
+        self.cards.append(card)
+
+    def remove(self, card):
+        self.cards.remove(card)
+        for kept in (self.places, self.starts, self.alpha):
+            kept.pop(card, None)
+        if card in self.order:
+            self.order.remove(card)
+        card.unparent()
+        self.queue_resize()
+
+    def arrange(self, cards):
+        """Show these, in this order."""
+        if cards == self.order:
+            return
+        leaving = [c for c in self.order if c not in cards]
+        entering = [c for c in cards if c not in self.order]
+        self.order = list(cards)
+        for card in entering:
+            self.places.pop(card, None)  # it has nowhere to slide from
+            card.set_child_visible(True)
+            if self.get_mapped():
+                delay = min(STAGGER * cards.index(card), STAGGER_CAP)
+                self.fade(card, 0, 1, ENTER, delay)
+            else:
+                card.set_opacity(1)
+        for card in leaving:
+            card.set_can_target(False)
+            if self.get_mapped():
+                self.fade(card, card.get_opacity(), 0, EXIT, 0, lambda c=card: self.gone(c))
+            else:
+                self.gone(card)
+        for card in cards:
+            card.set_can_target(True)
+        self.move()
+
+    def fade(self, card, start, end, duration, delay, done=None):
+        if old := self.alpha.get(card):
+            old.pause()
+        card.set_opacity(start)
+        animation = Adw.TimedAnimation.new(
+            card, start, end, duration + delay,
+            Adw.CallbackAnimationTarget.new(lambda t: card.set_opacity(
+                start + (end - start) * max(0, (t * (duration + delay) - delay) / duration))))
+        animation.set_easing(Adw.Easing.LINEAR)
+        animation.set_value_from(0)
+        animation.set_value_to(1)
+        if done:
+            animation.connect("done", lambda *_: done())
+        self.alpha[card] = animation
+        animation.play()
+
+    def gone(self, card):
+        if card not in self.order:
+            card.set_child_visible(False)
+            self.places.pop(card, None)
+
+    def move(self):
+        """Slide every card from where it is now to where it belongs."""
+        self.starts = dict(self.places)
+        if self.animation:
+            self.animation.pause()
+        self.queue_resize()
+        if not self.get_mapped() or not self.starts:
+            self.progress = 1
+            return
+        self.progress = 0
+
+        def step(value):
+            self.progress = value
+            self.queue_allocate()
+        self.animation = tween(self, MOVE, step)
+
+    def count_columns(self, width):
+        narrowest = max((c.measure(Gtk.Orientation.HORIZONTAL, -1).minimum for c in self.order),
+                        default=0)
+        tile = max(self.min_card, narrowest)
+        return max(1, min((width + GAP) // (tile + GAP), self.max_columns))
+
+    def rows(self, width):
+        columns = self.count_columns(width)
+        cell = (width - GAP * (columns - 1)) // columns
+        height = max((c.measure(Gtk.Orientation.VERTICAL, cell).natural for c in self.order),
+                     default=0)
+        for n, card in enumerate(self.order):
+            yield card, (n % columns) * (cell + GAP), (n // columns) * (height + GAP), cell, height
+
+    def do_get_request_mode(self):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_measure(self, orientation, for_size):
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            least = max((c.measure(orientation, -1).minimum for c in self.cards), default=0)
+            return least, max(least, self.min_card), -1, -1
+        width = for_size if for_size > 0 else self.min_card
+        total = max((y + h for _, _, y, _, h in self.rows(width)), default=0)
+        return total, total, -1, -1
+
+    def do_size_allocate(self, width, _height, _baseline):
+        # Resizing the window moves cards too, but only a change of columns is worth a slide.
+        columns = self.count_columns(width)
+        if self.columns and columns != self.columns and width != self.width:
+            self.starts, self.progress = dict(self.places), 0
+            GLib.idle_add(lambda: self.move() and False)
+        self.columns, self.width = columns, width
+        targets = {card: (x, y, w, h) for card, x, y, w, h in self.rows(width)}
+        for card in self.cards:
+            if not card.get_child_visible():
+                continue
+            card.measure(Gtk.Orientation.HORIZONTAL, -1)
+            if card in targets:
+                x, y, w, h = targets[card]
+                if card in self.starts and self.progress < 1:
+                    old = self.starts[card]
+                    x = round(old[0] + (x - old[0]) * self.progress)
+                    y = round(old[1] + (y - old[1]) * self.progress)
+                self.places[card] = (x, y, w, h)
+            elif card in self.places:  # fading out, where it was
+                x, y, w, h = self.places[card]
+            else:
+                continue
+            area = Gdk.Rectangle()
+            area.x, area.y, area.width, area.height = x, y, w, h
+            card.size_allocate(area, -1)
+
+    def do_dispose(self):
+        while self.cards:
+            self.cards.pop().unparent()
+
+
 # --- the top of a page ---
 
 class StageLayout(Gtk.LayoutManager):
-    """Words on the left, a large shape on the right while there is room for both."""
-    SIDE, ROOM = 132, 500
+    """One slim row: shape, words, buttons. The buttons go below when there is no room."""
+
+    @staticmethod
+    def parts(widget):
+        art = widget.get_first_child()
+        words = art.get_next_sibling()
+        return art, words, words.get_next_sibling()
+
+    def split(self, widget, width):
+        """Return the sizes of the parts, and whether the buttons fit beside the words."""
+        art, words, actions = self.parts(widget)
+        side = art.measure(Gtk.Orientation.HORIZONTAL, -1).natural + GAP + 4
+        buttons = actions.measure(Gtk.Orientation.HORIZONTAL, -1).natural
+        needed = words.measure(Gtk.Orientation.HORIZONTAL, -1).natural
+        beside = width < 0 or side + min(needed, 220) + GAP + buttons <= width
+        return side, buttons, beside
 
     def do_get_request_mode(self, _widget):
         return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
 
     def do_measure(self, widget, orientation, for_size):
-        words = widget.get_first_child()
+        art, words, actions = self.parts(widget)
         if orientation == Gtk.Orientation.HORIZONTAL:
-            found = words.measure(orientation, -1)
-            return found.minimum, found.natural + self.SIDE, -1, -1
-        beside = for_size >= self.ROOM
-        found = words.measure(orientation, for_size - self.SIDE - GAP if beside else for_size)
-        height = max(found.natural, self.SIDE if beside else 0)
+            side = self.split(widget, -1)[0]
+            least = max(side + words.measure(orientation, -1).minimum,
+                        actions.measure(orientation, -1).minimum)
+            natural = (side + words.measure(orientation, -1).natural + GAP
+                       + actions.measure(orientation, -1).natural)
+            return least, max(least, natural), -1, -1
+        side, buttons, beside = self.split(widget, for_size)
+        room = for_size - side - (buttons + GAP if beside else 0)
+        text = words.measure(orientation, max(room, -1) if for_size >= 0 else -1)
+        top = max(text.natural, art.measure(orientation, -1).natural)
+        below = actions.measure(orientation, buttons if beside else for_size).natural
+        height = max(top, below) if beside else top + GAP + below
         return height, height, -1, -1
 
     def do_allocate(self, widget, width, height, _baseline):
-        words, side = widget.get_first_child(), widget.get_last_child()
-        beside = width >= self.ROOM
-        side.set_child_visible(beside)
-        left = Gdk.Rectangle()
-        left.x, left.y, left.height = 0, 0, height
-        left.width = width - self.SIDE - GAP if beside else width
-        words.size_allocate(left, -1)
+        art, words, actions = self.parts(widget)
+        side, buttons, beside = self.split(widget, width)
+        art_size = side - GAP - 4
+        below = actions.measure(Gtk.Orientation.VERTICAL, buttons if beside else width).natural
+        top = height if beside else height - below - GAP
+
+        def place(child, x, y, w, h):
+            area = Gdk.Rectangle()
+            area.x, area.y, area.width, area.height = x, y, w, h
+            child.size_allocate(area, -1)
+
+        place(art, 0, (top - art_size) // 2, art_size, art_size)
+        place(words, side, 0, width - side - (buttons + GAP if beside else 0), top)
         if beside:
-            right = Gdk.Rectangle()
-            right.x, right.y = width - self.SIDE, (height - self.SIDE) // 2
-            right.width = right.height = self.SIDE
-            side.size_allocate(right, -1)
+            place(actions, width - buttons, (height - below) // 2, buttons, below)
+        else:
+            place(actions, 0, top + GAP, width, below)
 
 
 class Stage(Gtk.Box):
-    """What the page is about, read at a glance: a caption, one large value, a line and facts."""
+    """What the page is about, read at a glance: a shape, one large value, a line and buttons."""
 
     def __init__(self, art):
         super().__init__(css_classes=["stage"])
         inner = Gtk.Box(hexpand=True)
         inner.set_layout_manager(StageLayout())
-        words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER)
-        self.caption = label("", "strong", "dim")
+        words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+        self.caption = label("", "caption", "strong", "dim", ellipsize=Pango.EllipsizeMode.END)
         self.value = label("", "numeral")
-        self.line = label("", "dim", wrap=True)
-        self.facts = tiles(min_tile=104, max_columns=4)
-        self.facts.set_margin_top(8)
-        self.shown_facts = None
-        self.actions = Adw.WrapBox(child_spacing=GAP, line_spacing=GAP, margin_top=10)
-        for widget in (self.caption, self.value, self.line, self.facts, self.actions):
+        self.line = label("", "caption", "dim", wrap=True)
+        for widget in (self.caption, self.value, self.line):
             words.append(widget)
+        self.actions = Adw.WrapBox(child_spacing=GAP, line_spacing=GAP, valign=Gtk.Align.CENTER)
         self.art = art
-        inner.append(words)
-        inner.append(art)
+        for widget in (art, words, self.actions):
+            inner.append(widget)
         self.append(inner)
 
-    def say(self, caption, value, line="", facts=(), on=False):
+    def say(self, caption, value, line="", on=False):
         self.caption.set_label(caption)
         self.caption.set_visible(bool(caption))
-        self.value.set_label(value)
+        if value != self.value.get_label():
+            self.value.set_label(value)
+            fade_in(self.value)
         set_class(self.value, "small", len(value) > 14)
         self.line.set_label(line)
         self.line.set_visible(bool(line))
         set_class(self, "on", on)
-        if facts != self.shown_facts:
-            self.shown_facts = facts
-            while child := self.facts.get_first_child():
-                self.facts.remove(child)
-            for number, text in facts:
-                fact = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["fact"])
-                fact.append(label(number, "strong"))
-                fact.append(label(text, "dim", "caption"))
-                self.facts.append(fact)
-            self.facts.set_visible(bool(facts))
+
+
+# --- charts ---
+
+class Bars(Gtk.Widget):
+    """A column for each (name, amount), in the widget's CSS colour. The last one is now."""
+
+    def __init__(self, height=96):
+        super().__init__(height_request=height, hexpand=True, css_classes=["bars"])
+        self.amounts = []
+
+    def set_values(self, values, describe):
+        """describe(amount) gives the words for a column's tooltip and for screen readers."""
+        amounts = [amount for _, amount in values]
+        text = "\n".join(f"{name}: {describe(amount)}" for name, amount in values if amount)
+        self.set_tooltip_text(text or "Nothing played yet")
+        self.update_property([Gtk.AccessibleProperty.LABEL], [text or "Nothing played yet"])
+        if amounts != self.amounts:
+            self.amounts = amounts
+            self.queue_draw()
+
+    def do_snapshot(self, snapshot):
+        width, height = self.get_width(), self.get_height()
+        if not self.amounts:
+            return
+        gap, count = 4, len(self.amounts)
+        column = (width - gap * (count - 1)) / count
+        most = max(*self.amounts, 3600)  # so that one short game does not fill the chart
+        colour = self.get_color()
+        for n, amount in enumerate(self.amounts):
+            tall = max(4, height * amount / most)
+            area = Graphene.Rect().init(n * (column + gap), height - tall, column, tall)
+            shape = Gsk.RoundedRect()
+            shape.init_from_rect(area, min(column / 2, tall / 2, 8))
+            faded = colour.copy()
+            faded.alpha *= 1 if amount else .18
+            snapshot.push_rounded_clip(shape)
+            snapshot.append_color(faded, area)
+            snapshot.pop()
 
 
 # --- tiles ---

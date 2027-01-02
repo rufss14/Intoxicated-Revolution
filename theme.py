@@ -111,6 +111,8 @@ window.studio { background: var(--i-base); color: var(--i-fg); }
 .heading-black { font-size: 22px; font-weight: 900; }
 .numeral { font-size: 46px; font-weight: 900; }
 .numeral.small { font-size: 30px; }
+.stage .numeral { font-size: 26px; line-height: 1.15; }
+.stage .numeral.small { font-size: 20px; }
 .readout { font-size: 24px; font-weight: 900; }
 .strong { font-weight: 600; }
 .dim { color: var(--i-dim); }
@@ -136,10 +138,10 @@ button.tile:disabled { opacity: 1; filter: opacity(.6); }
 .tile.armed, button.tile.armed:hover {
   background: color-mix(in srgb, var(--i-section), var(--i-warning) 30%); }
 
-.stage { padding: 22px; border-radius: 30px; }
+.stage { padding: 12px 16px; border-radius: 26px; }
 .stage.on { background: var(--i-picked); color: var(--i-on-picked); }
 .stage.on .dim { color: var(--i-on-picked); opacity: .8; }
-.fact { background: alpha(var(--i-base), .55); border-radius: 16px; padding: 6px 12px; }
+.bars { color: var(--i-primary); }
 .field-tile, .slider-tile { padding: 14px; }
 
 .badge { color: var(--i-high); transition: color 150ms; }
@@ -166,7 +168,13 @@ button.chip:checked { background: var(--i-primary); color: var(--i-on-primary); 
 .status.accent { color: var(--i-primary); }
 .status.dim-label { color: var(--i-dim); }
 
-.card-grid > flowboxchild { padding: 0; border-radius: 30px; }
+.instance-card { border-radius: 30px; }
+.instance-card:focus-visible { outline: 2px solid var(--i-primary); outline-offset: 1px; }
+button.pin { opacity: 0; transition: opacity 150ms; }
+.instance-card:hover button.pin, .instance-card:focus-within button.pin, button.pin:checked {
+  opacity: 1; }
+@keyframes rise { from { opacity: 0; transform: translateY(14px); }
+                  to { opacity: 1; transform: translateY(0); } }
 .instance { padding: 16px 12px 12px 12px; }
 .preview { padding: 0; border-radius: 14px; }
 .preview picture { border-radius: 14px; }
@@ -176,6 +184,12 @@ button.chip:checked { background: var(--i-primary); color: var(--i-on-primary); 
 .swatch.none { border: 2px dashed alpha(currentColor, .4); }
 .log { background: var(--i-base); }
 """ + "".join(f".swatch.c-{n} {{ background: {c}; }}\n" for n, c in COLOURS.items())
+
+
+# Parts of a page arrive 18 ms apart.
+STYLE += "".join(
+    f".enter-{n} {{ animation: rise 280ms cubic-bezier(.22, 1, .36, 1) {n * 18}ms backwards; }}\n"
+    for n in range(8))
 
 
 class Theme:

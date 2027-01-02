@@ -12,7 +12,7 @@ Intoxicated contains no part of Revolution Macro. You install it yourself, from 
 
 ## Set up once
 
-1. Install Intoxicated Revolution and the programs for separate desktops, as the [README](../README.md#install)
+1. Install Intoxicated Revolution and the programs for hidden desktops, as the [README](../README.md#install)
    describes.
 2. Download `RevolutionMacro.flatpak` from the macro's
    [releases](https://github.com/nosyliam/revolution-macro/releases) or from
@@ -23,7 +23,7 @@ Intoxicated contains no part of Revolution Macro. You install it yourself, from 
    ```
 
 3. In Intoxicated, create an instance. Press **Play**, log in to Roblox, then press **Stop**.
-4. On the instance's page, turn on **Separate desktop**, then **Also start Revolution Macro**.
+4. On the instance's page, choose **With Revolution Macro** under **How Play starts it**.
 
 ![Instance page with both options on](images/instance-page.png)
 
@@ -95,7 +95,7 @@ instance's name is the first part of its macro's identity, so each macro has a d
 
 | Problem | What to do |
 |---|---|
-| The macro option is missing | Install the macro, then turn on **Separate desktop** |
+| The macro option is missing | Install the macro, then choose **With Revolution Macro** under **How Play starts it** |
 | The macro opens a Sober of its own on your desktop | You started the macro from your app menu. Close both, and start it with **Play with Revolution Macro** |
 | The macro never finds the game | Join Bee Swarm Simulator yourself, then press Start |
 | It keeps changing servers and gets nowhere | Restarting the game may be too slow for it. Turn off **Vic Hop** in the macro of that instance |
