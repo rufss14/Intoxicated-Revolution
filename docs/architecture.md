@@ -157,9 +157,10 @@ unshare ... openbox            with our own config; also one for each "desktop e
   writes when it starts and stops playing. If those lines change, nothing gets locked.
 - **Previews:** `serve_preview()` answers each request with an uncompressed picture. The X server
   halves its size on the GPU once or twice, because copying full pictures costs several times more.
-  It is a separate process because Xlib ends its process when the X server goes away. The app asks 15
-  times a second, 30 for the enlarged view, and only while its window can be seen. While the macro
-  plays unseen it asks every five seconds, and compares checksums to spot a frozen game.
+  It is a separate process because Xlib ends its process when the X server goes away. The app asks 5
+  times a second for the small pictures, 15 on an instance's page and 30 for the enlarged view, and only
+  for pictures that can be seen. While the macro plays unseen it asks every five seconds, and compares
+  checksums to spot a frozen game.
 - **Macro bridge:** Revolution Macro only knows Sober, which it opens with `flatpak-spawn --host flatpak run
   org.vinegarhq.Sober roblox://placeId=…`, adding `&gameInstanceId=…` to change servers. It
   first closes the game with `flatpak kill`, and it checks for the game
@@ -256,7 +257,9 @@ in `pending_fps` and is written at a later start.
 | `sober.py` | The same for Sober, including its settings file |
 | `roblox_data.py` | Reads and edits Roblox's files: frame rate, account, usage, logs, links, avatars |
 | `intoxicated_gui.py` | GTK 4 and libadwaita app |
-| `tests/screenshots.py` | Takes the pictures in `docs/images` |
+| `studio.py` | The app's widgets: tiles, decks, sliders and the top of a page |
+| `theme.py` | Colours, from pywal when it is there, and CSS |
+| `tests/screenshots.py` | Takes pictures of the app with made-up accounts. Those in `docs/images` are real |
 | `tray.py` | Tray icon: StatusNotifierItem and DBusMenu over D-Bus, since GTK 4 has no tray API |
 | `side_screen.py` | Shows the macro's window to viewers, with a pointer and keyboard of its own |
 | `macro_bridge.py` | Lets the macro open and close its own instance's game |

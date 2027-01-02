@@ -5,6 +5,7 @@ Each instance has its own HOME and private network. It runs with Nightcap (night
 Sober (sober.py), of which only one can run at a time.
 """
 import argparse
+import copy
 import fcntl
 import json
 import os
@@ -73,23 +74,38 @@ DEFAULT_META = {
 }
 
 
+# path -> (what identifies this version of the file, its contents). The app asks for the same
+# files many times in every refresh. A save replaces the file, so its inode changes.
+_read = {}
+
+
 def read_json(path):
     try:
-        data = json.loads(path.read_text())
+        found = os.stat(path)
+        version = found.st_ino, found.st_mtime_ns, found.st_size
+        if _read.get(path, (None,))[0] != version:
+            data = json.loads(path.read_text())
+            _read[path] = version, data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
-    return data if isinstance(data, dict) else {}
+    return copy.deepcopy(_read[path][1])
 
 
 def load_json(path, defaults):
     data = read_json(path)
     return {k: data[k] if type(data.get(k)) is type(v) else v
-            for k, v in json.loads(json.dumps(defaults)).items()}
+            for k, v in copy.deepcopy(defaults).items()}
 
 
-def save_json(path, data):
-    """Save data, and keep what is there from another version, which may be used again."""
-    roblox_data.write_atomic(path, json.dumps(read_json(path) | data, indent=2) + "\n")
+def save_json(path, changes):
+    """Change some values, and keep the rest, also what another version saved there.
+
+    Locked, because the app's threads and the command line may save at the same time.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(f".{path.name}.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        roblox_data.write_atomic(path, json.dumps(read_json(path) | changes, indent=2) + "\n")
 
 
 def settings():
@@ -97,7 +113,7 @@ def settings():
 
 
 def update_settings(**changes):
-    save_json(root() / "settings.json", settings() | changes)
+    save_json(root() / "settings.json", changes)
 
 
 def boot_id():
@@ -141,7 +157,7 @@ class Instance:
         return load_json(self.meta_file, DEFAULT_META)
 
     def update(self, **changes):
-        save_json(self.meta_file, self.meta | changes)
+        save_json(self.meta_file, changes)
 
     @property
     def runtime(self):
@@ -171,6 +187,15 @@ class Instance:
         """Set the cap now, or at a later start if Roblox has no settings file yet."""
         self.require_stopped()
         self.update(pending_fps=0 if roblox_data.write_fps(self.app_data, fps) else fps)
+
+    @property
+    def quality(self):
+        """Roblox's graphics quality, 0 for automatic, or None before it has saved settings."""
+        return roblox_data.read_quality(self.app_data)
+
+    def apply_quality(self, level):
+        self.require_stopped()
+        roblox_data.write_quality(self.app_data, level)
 
     def settle(self, ended=None):
         """Record the end of a finished session. Returns "clean", "unexpected" or None.
@@ -363,6 +388,17 @@ def set_muted(name, on):
     apply_sound([inst])
 
 
+def set_volume(name, volume):
+    inst = Instance(name).require()
+    inst.update(volume=max(0, min(volume, 100)))
+    if inst.pid:
+        apply_sound([inst])
+
+
+def set_fps(name, fps):
+    Instance(name).apply_fps(fps)
+
+
 def save_link(name, title, link):
     """Remember a link under a title, or forget the title if link is None."""
     inst = Instance(name).require()
@@ -544,8 +580,11 @@ def kill_game(pid):
     # Not "flatpak kill" for Sober: pasta adds a PID namespace, so Flatpak records a PID that means
     # something else on the host. pasta's child is that namespace's init, so killing it ends the
     # whole instance, and pasta then exits.
-    for child in Path(f"/proc/{pid}/task/{pid}/children").read_text().split():
-        os.kill(int(child), signal.SIGKILL)
+    try:
+        for child in Path(f"/proc/{pid}/task/{pid}/children").read_text().split():
+            os.kill(int(child), signal.SIGKILL)
+    except (FileNotFoundError, ProcessLookupError):
+        pass  # it ended by itself
 
 
 def restart(name, uri=None):
@@ -808,9 +847,16 @@ def start_all():
 
 
 def stop_all():
+    failed = []
     for i in instances():
         if i.pid:
-            stop(i.name)
+            try:
+                stop(i.name)
+            except (Error, OSError) as e:
+                failed.append(i.name)
+                print(f"intoxicated: {i.name}: {e}", file=sys.stderr)
+    if failed:
+        raise Error(f"could not stop: {', '.join(failed)}")
 
 
 def desktop_command(action, name, command=None):
@@ -846,6 +892,14 @@ def main(argv=None):
             p.add_argument("uri", nargs="?", help="optional roblox:// link")
         if cmd == "delete":
             p.add_argument("--yes", action="store_true", help="confirm deletion")
+    for cmd, text in (("restart", "stop an instance's game and start it again"),
+                      ("mute", "mute an instance's game"), ("unmute", "unmute it")):
+        sub.add_parser(cmd, help=text).add_argument("name")
+    for cmd, value, text in (("volume", "volume", "set an instance's volume, 0 to 100"),
+                             ("fps", "fps", "set a stopped instance's frame-rate limit")):
+        p = sub.add_parser(cmd, help=text)
+        p.add_argument("name")
+        p.add_argument(value, type=int)
     p = sub.add_parser("runtime", help="choose what an instance runs with")
     p.add_argument("name")
     p.add_argument("runtime", choices=tuple(RUNTIMES), help="Sober is unstable: only one can run")
@@ -869,7 +923,9 @@ def main(argv=None):
          "create": create, "run": run, "stop": stop, "delete": delete,
          "rename": rename, "duplicate": duplicate, "start-all": start_all,
          "stop-all": stop_all, "runtime": set_runtime,
-         "desktop": desktop_command}[cmd](**args)
+         "desktop": desktop_command, "restart": restart, "volume": set_volume, "fps": set_fps,
+         "mute": lambda name: set_muted(name, True),
+         "unmute": lambda name: set_muted(name, False)}[cmd](**args)
     except (Error, sober.ConfigError, OSError, subprocess.CalledProcessError) as e:
         print(f"intoxicated: {e}", file=sys.stderr)
         return 1

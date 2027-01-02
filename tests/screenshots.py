@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Takes the pictures in docs/images, off-screen, with made-up accounts.
+"""Takes pictures of the app, off-screen, with made-up accounts. Those in docs/images are real.
 
-    python3 tests/screenshots.py --screenshots docs/images
+    python3 tests/screenshots.py --screenshots /tmp
 Needs what test_gui.py needs, and grim. The live previews show our own logo.
 """
 import os

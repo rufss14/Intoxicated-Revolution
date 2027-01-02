@@ -47,7 +47,7 @@ Always start the macro from Intoxicated. Started from your app menu, it controls
 
 ## Use less power
 
-**Macro performance mode**, under Performance on the instance's page, sets the lowest graphics and
+**Macro performance mode**, under Revolution Macro on the instance's page, sets the lowest graphics and
 30 FPS. The macro looks at the game 30 times a second at most by default, so it should not need more.
 How much this saves depends on your computer. If the macro starts to miss things, turn it off, and
 your earlier settings come back.

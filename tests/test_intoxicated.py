@@ -54,6 +54,72 @@ class Tests(unittest.TestCase):
             with self.assertRaises(app.Error):
                 app.Instance(name)
 
+    def test_saves_from_several_threads_all_arrive(self):
+        app.create("alt")
+        inst, failed = app.Instance("alt"), []
+
+        def save(key):
+            try:
+                for n in range(40):
+                    inst.update(**{key: n})
+            except OSError as e:
+                failed.append(e)
+        keys = ["cpu_limit", "memory_limit", "volume", "playtime"]
+        threads = [threading.Thread(target=save, args=(k,)) for k in keys]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(failed, [])
+        self.assertEqual([inst.meta[k] for k in keys], [39] * 4)
+
+    def test_meta_follows_the_file_and_cannot_be_changed_through_it(self):
+        app.create("alt")
+        inst = app.Instance("alt")
+        inst.meta["links"]["x"] = "roblox://placeId=1"
+        self.assertEqual(inst.meta["links"], {})
+        inst.meta_file.write_text('{"notes": "by hand"}')
+        self.assertEqual(inst.meta["notes"], "by hand")
+
+    def test_stop_all_carries_on_past_a_failure(self):
+        for name in ("a", "b"):
+            self.mark_running(self.make(name))
+        stopped = []
+
+        def stop(name):
+            stopped.append(name)
+            if name == "a":
+                raise app.Error("did not stop")
+        with mock.patch.object(app, "stop", stop), self.assertRaisesRegex(app.Error, "a"):
+            app.stop_all()
+        self.assertEqual(stopped, ["a", "b"])
+
+    def test_stopping_a_game_that_just_ended_is_not_an_error(self):
+        app.kill_game(2**22 + 1)  # no such process
+
+    def test_graphics_quality_needs_roblox_settings_and_a_stopped_instance(self):
+        inst = self.make("alt")
+        self.assertIsNone(inst.quality)
+        inst.app_data.mkdir(parents=True, exist_ok=True)
+        (inst.app_data / data.FPS_FILE).write_text('<token name="SavedQualityLevel">0</token>')
+        inst.apply_quality(3)
+        self.assertEqual(inst.quality, 3)
+        self.mark_running(inst)
+        with self.assertRaises(app.Error):
+            inst.apply_quality(1)
+
+    def test_sound_and_frame_rate_from_the_command_line(self):
+        inst = self.make("alt")
+        with mock.patch.object(app, "apply_sound"):
+            self.assertEqual(app.main(["mute", "alt"]), 0)
+            self.assertTrue(inst.meta["muted"])
+            self.assertEqual(app.main(["unmute", "alt"]), 0)
+            self.assertFalse(inst.meta["muted"])
+            self.assertEqual(app.main(["volume", "alt", "40"]), 0)
+            self.assertEqual(inst.meta["volume"], 40)
+        self.assertEqual(app.main(["fps", "alt", "144"]), 0)
+        self.assertEqual(inst.fps, 144)
+
     def test_delete_needs_yes_and_stopped(self):
         app.create("alt")
         inst = app.Instance("alt")
@@ -598,6 +664,32 @@ class Tests(unittest.TestCase):
                          "quality")
         self.assertEqual((inst.meta["macro_mode"], inst.meta["low_resource"], inst.fps),
                          (True, False, 30))
+
+    def test_lock_outlives_a_deleted_log(self):
+        logs = Path(os.environ["HOME"]) / "macro-logs"
+        logs.mkdir()
+        (logs / "gone.log").symlink_to(logs / "nothing")  # listed, but gone when looked at
+        lock = logs / "locked"
+        code = desktop.lock_while(lock, logs, "Go", "End", "sleep", "0.3")
+        self.assertEqual((code, lock.exists()), (0, False))
+
+    def test_copied_macro_settings_hold_no_secrets(self):
+        source, target = self.make("from"), self.make("to")
+        path = source.home / macro_data.SETTINGS
+        path.parent.mkdir(parents=True)
+        path.write_text("speed: 30\n"
+                        "bot_token: abc123\n"
+                        "webhooks:\n  - one-secret\n  - two-secret\n"
+                        "relay:\n  password: |\n    three-secret\n  name: pc\n"
+                        "report_to: https://discord.com/api/webhooks/9/four-secret\n"
+                        "apiKey: five-secret\n"
+                        "jitter: 2\n")
+        macro_data.copy_settings(source, target)
+        copied = (target.home / macro_data.SETTINGS).read_text()
+        self.assertNotRegex(copied, "abc123|secret")
+        self.assertIn("speed: 30\n", copied)
+        self.assertIn("  name: pc\n", copied)
+        self.assertIn("jitter: 2\n", copied)
 
     def test_lock_follows_the_log(self):
         for text, before, expected in (("", True, True), ("", False, False), ("Go", False, True),

@@ -93,10 +93,12 @@ class Bridge:
     # The macro starts capturing the game's window within a second of Start. If the window goes
     # during that, it shows "Capture failed". Once it captures, it reopens the game without a word.
     SETTLE = 3  # seconds
+    RENAME = 2  # seconds between looks at a window that already has its name
 
     def __init__(self, inst):
         self.inst, self.busy, self.link = inst, threading.Lock(), None
         self.desktop = desktop.state(inst).get("desktop")
+        self.named = None, 0  # the game whose window was named, and when to look again
 
     def alive(self):
         return desktop.running(self.inst) and desktop.state(self.inst)["desktop"] == self.desktop
@@ -187,14 +189,19 @@ class Bridge:
             self.handle(["flatpak", "kill", sober.APP_ID])
 
     def outside_game(self):
-        return self.inst.program.on_home_page(self.inst.log.read_text(errors="replace"))
+        return self.inst.program.on_home_page(core.roblox_data.tail(self.inst.log))
 
     def follow_window(self):
         """Name Nightcap's window for the macro. A game that starts again has a new one."""
-        if not self.inst.pid or self.inst.runtime != "nightcap":
+        pid = self.inst.pid
+        if not pid or self.inst.runtime != "nightcap":
+            return
+        # Each look runs xdotool. Often until a new game's window appears, then seldom.
+        if self.named[0] == pid and time.monotonic() < self.named[1]:
             return
         try:
-            nightcap.show_as_sober(self.inst)
+            if nightcap.show_as_sober(self.inst):
+                self.named = pid, time.monotonic() + self.RENAME
         except (core.Error, OSError, subprocess.SubprocessError) as e:
             print(f"could not name the game's window: {e}", file=sys.stderr, flush=True)
 

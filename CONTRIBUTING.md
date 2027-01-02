@@ -11,7 +11,7 @@ changing how instances start, stop or are detected.
 ```bash
 python3 tests/test_intoxicated.py   # unit tests, under a second
 python3 tests/test_gui.py           # the real app off-screen, about 15 seconds; needs sway and pasta
-python3 tests/screenshots.py --screenshots docs/images   # new pictures for the README; also needs grim
+python3 tests/screenshots.py --screenshots /tmp   # pictures with made-up accounts; also needs grim
 ```
 
 None of these start Nightcap or Sober. Set `INTOXICATED_DIR` to a temporary folder for anything you run by

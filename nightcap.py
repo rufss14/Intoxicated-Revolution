@@ -142,15 +142,20 @@ def on_home_page(text):
 
 
 def show_as_sober(inst):
-    """Give the game's window the name that Revolution Macro looks for. It only knows Sober."""
+    """Give the game's window the name that Revolution Macro looks for. It only knows Sober.
+
+    Returns whether there is a window with that name.
+    """
     env = desktop.environment(inst, os.environ)
 
     def xdotool(*args):
         return subprocess.run(["xdotool", *args], env=env, capture_output=True, text=True,
                               timeout=5).stdout
-    for window in xdotool("search", "--onlyvisible", "--classname", f"^{PROGRAM}$").split():
+    fresh = xdotool("search", "--onlyvisible", "--classname", f"^{PROGRAM}$").split()
+    for window in fresh:
         xdotool("set_window", "--classname", "sober", "--class", sober.APP_ID,
                 "--name", "Sober", window)
+    return bool(fresh) or bool(xdotool("search", "--onlyvisible", "--classname", "^sober$").split())
 
 
 def show_mouse(inst, seconds=20):

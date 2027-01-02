@@ -661,16 +661,24 @@ def lock_while(lock, logs, begin, finish, *cmd):
     try:
         while proc.poll() is None:
             time.sleep(0.1)
-            files = [(p.stat().st_mtime, p) for p in logs.glob("*.log")]
+            files = []
+            for path in logs.glob("*.log"):
+                try:
+                    files.append((path.stat().st_mtime, path))
+                except OSError:
+                    pass  # deleted meanwhile. Failing here would unblock input while it plays
             newest = max(files, default=(0, None))
             if newest[0] < began - 1:
                 continue
             if newest[1] != log:
                 log, position = newest[1], 0
-            with log.open("rb") as f:
-                f.seek(position)
-                # Whole lines only: the rest of an unfinished one comes later.
-                text = f.read().rpartition(b"\n")
+            try:
+                with log.open("rb") as f:
+                    f.seek(position)
+                    # Whole lines only: the rest of an unfinished one comes later.
+                    text = f.read().rpartition(b"\n")
+            except FileNotFoundError:
+                continue
             position += len(text[0]) + len(text[1])
             now = lock_state(text[0].decode(errors="replace"), begin, finish, busy)
             if now != busy:

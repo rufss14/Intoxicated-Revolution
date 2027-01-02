@@ -8,7 +8,11 @@ MACRO_ID = "com.revolutionmacro.RevolutionMacro"
 SETTINGS = ".config/RevolutionMacro/settings.yaml"
 STARTED, STOPPED = "INFO: Starting Macro", "INFO: Macro Stopped"
 _LINE = re.compile(r"^(?:\[\d\d:\d\d:\d\d\] )?(INFO|ERROR): (.*)")
-_PRIVATE = re.compile(r"^(\s*[\w-]*(?:token|webhook|password|secret)[\w-]*:)[ \t]+\S.*$", re.I | re.M)
+# The macro's source is not public, so this goes by the names such settings usually have.
+_SECRET_KEY = re.compile(r"token|webhook|password|passwd|secret|api[_-]?key|credential|cookie|"
+                         r"session|license", re.I)
+_KEY = re.compile(r"^(\s*(?:- )?)([\w.-]+)\s*:(.*)$")
+_WEBHOOK = re.compile(r"https?://[\w.-]*discord(?:app)?\.com/api/webhooks/[^\s\"']*", re.I)
 
 
 def log_folder(inst):
@@ -72,10 +76,29 @@ class MacroLog:
             self.failed_opens = 0
 
 
+def without_secrets(text):
+    """Blank what looks secret, with everything nested below it."""
+    kept, inside = [], None  # inside: the indent of the secret key being dropped
+    for line in text.splitlines(keepends=True):
+        bare = line.lstrip(" ")
+        indent = len(line) - len(bare)
+        # A list may start at its key's own indent.
+        if inside is not None and (not bare.strip() or indent > inside
+                                   or indent == inside and bare.startswith("-")):
+            continue
+        inside = None
+        found = _KEY.match(line.rstrip("\r\n"))
+        if found and _SECRET_KEY.search(found[2]):
+            inside = len(found[1])
+            line = f'{found[1]}{found[2]}: ""\n'
+        kept.append(_WEBHOOK.sub("", line))
+    return "".join(kept)
+
+
 def copy_settings(source, target):
     """Copy the macro's settings between instances, without sign-ins, tokens or webhooks."""
     old, new = source.home / SETTINGS, target.home / SETTINGS
-    text = _PRIVATE.sub(r'\1 ""', old.read_text())
+    text = without_secrets(old.read_text())
     new.parent.mkdir(parents=True, exist_ok=True)
     if new.exists():
         roblox_data.write_atomic(new.with_name(f"settings-before-{int(time.time())}.yaml"),

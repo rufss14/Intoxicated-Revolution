@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -10,7 +11,8 @@ from pathlib import Path
 
 def write_atomic(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
+    # A name of its own, or two saving at once would take the file from under each other.
+    tmp = path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
     tmp.write_text(text)
     os.replace(tmp, path)
 

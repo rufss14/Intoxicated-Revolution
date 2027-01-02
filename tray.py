@@ -115,10 +115,13 @@ class Tray:
     def _item_props(self, n):
         if n == 0:
             return {"children-display": GLib.Variant("s", "submenu")}
-        label = self.items[n - 1][0]
+        label, callback = self.items[n - 1]
         if label is None:
             return {"type": GLib.Variant("s", "separator")}
-        return {"label": GLib.Variant("s", label.replace("_", "__"))}
+        properties = {"label": GLib.Variant("s", label.replace("_", "__"))}
+        if callback is None:  # a reading, not something to do
+            properties["enabled"] = GLib.Variant("b", False)
+        return properties
 
     def _click(self, n, event):
         if event == "clicked" and 0 < n <= len(self.items) and self.items[n - 1][1]:

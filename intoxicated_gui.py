@@ -8,6 +8,7 @@ import threading
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import gi
 
@@ -27,6 +28,9 @@ import report
 import nightcap
 import roblox_data
 import sober
+import studio
+import theme
+from theme import COLOURS
 from tray import Tray
 
 APP_ID = "org.intoxicated.Intoxicated"
@@ -36,17 +40,6 @@ NAME_HELP = "Use letters, digits, - or _ (32 at most), starting with a letter or
 NORMAL_USE = 10  # seconds after the user's last input in which a stop is no surprise
 STILL = 60  # seconds without any change before a picture counts as frozen
 LAUNCHING = ("Waiting to start…", "Starting…")
-COLOURS = {"blue": "#3584e4", "teal": "#2190a4", "green": "#3a944a", "yellow": "#c88800",
-           "orange": "#ed5b00", "red": "#e62d42", "pink": "#d56199", "purple": "#9141ac"}
-CSS = """
-.instance { padding: 18px 14px 14px 14px; border-top: 4px solid transparent; }
-.preview { padding: 0; border-radius: 9px; }
-.preview picture { border-radius: 9px; }
-.swatch { min-width: 26px; min-height: 26px; padding: 0; border-radius: 999px; }
-.swatch:checked { outline: 2px solid currentColor; outline-offset: 2px; }
-.swatch.none { border: 2px dashed alpha(currentColor, .4); }
-""" + "".join(f".instance.c-{n} {{ border-top-color: {c}; }}\n"
-              f".swatch.c-{n} {{ background: {c}; }}\n" for n, c in COLOURS.items())
 
 
 def duration(seconds):
@@ -61,11 +54,12 @@ def size(count):
     return GLib.format_size(count)
 
 
-def set_colour(widget, colour):
+def set_colour(dot, colour):
     for name in COLOURS:
-        widget.remove_css_class(f"c-{name}")
+        dot.remove_css_class(f"c-{name}")
+    dot.set_visible(colour in COLOURS)
     if colour in COLOURS:
-        widget.add_css_class(f"c-{colour}")
+        dot.add_css_class(f"c-{colour}")
 
 
 def install_hint(package):
@@ -207,10 +201,16 @@ class Previews:
         self.wanted = {}  # name -> (times to halve the size, seconds between pictures)
         self.threads, self.unshown = {}, set()
         self.textures, self.seen, self.told = {}, {}, set()
+        self.hidden = set()  # watched for freezing, without showing the picture
 
-    def update(self, data, wanted):
+    def update(self, data, wanted, show=True):
         """Set how to fetch pictures, or None to stop. Sets data.still from the ones so far."""
         name = data.name
+        if show:
+            self.hidden.discard(name)
+        else:
+            self.hidden.add(name)
+            self.textures.pop(name, None)
         if not data.desktop or not wanted:
             for kept in (self.wanted, self.textures, self.seen):
                 kept.pop(name, None)
@@ -258,6 +258,8 @@ class Previews:
         now, before = time.monotonic(), self.seen.get(name)
         same = before and before[0] == mark
         self.seen[name] = mark, before[1] if same else now, now
+        if name in self.hidden:
+            return
         if same and name in self.textures:
             return
         self.textures[name] = Gdk.MemoryTexture.new(
@@ -328,7 +330,7 @@ class PlayButton(Adw.Bin):
 
     def update_menu(self, data):
         idle, running = not data.pid and not data.busy, bool(data.pid) and not data.busy
-        able, macro = not desktop_hint(), core.macro_installed()
+        able, macro = not self.window.hint, core.macro_installed()
         links = sorted(data.meta["links"])
         if links != self.shown_links:
             self.shown_links = links
@@ -364,60 +366,194 @@ class PlayButton(Adw.Bin):
         (self.button.remove_css_class if running else self.button.add_css_class)("suggested-action")
 
 
+class PreferencesPage(Adw.NavigationPage):
+    def __init__(self, window):
+        super().__init__(title="Preferences")
+        self.window = window
+        prefs = window.prefs
+        page = studio.Page()
+        delay = studio.SliderTile(
+            "Delay between launches", prefs["launch_delay"], 60, 1,
+            lambda v: f"{v} s", lambda v: window.set_prefs(launch_delay=v), symbol="timer")
+        switches = []
+        for key, title, subtitle, symbol in (
+                ("tray", "Tray icon", "Closing the window keeps Intoxicated in the tray",
+                 "dock_to_bottom"),
+                ("notifications", "Notifications", "Tell me when an instance or macro stops unexpectedly",
+                 "notifications"),
+                ("previews", "Live previews", "Show a small picture of each separate desktop",
+                 "visibility"),
+                ("avatars", "Avatar pictures",
+                 "Sends each account's user ID to Roblox to download its picture", "face")):
+            tile = studio.SwitchTile(title, subtitle, symbol, prefs[key])
+            tile.connect("notify::active",
+                         lambda r, _, k=key: window.set_prefs(**{k: r.get_active()}))
+            switches.append(tile)
+        links = studio.SwitchTile("Open Roblox links",
+                                  "Choose an instance when you press Play on the Roblox website",
+                                  "link", links_enabled())
+
+        def toggle_links(row, _):
+            if row.get_active() == links_enabled():
+                return
+            try:
+                enable_links() if row.get_active() else restore_links()
+            except (core.Error, GLib.Error) as e:
+                row.set_active(links_enabled())
+                window.show_error(getattr(e, "message", None) or e)
+
+        links.connect("notify::active", toggle_links)
+        switches.append(links)
+        page.append(studio.Group("General", studio.tiles(*switches, min_tile=240, max_columns=2),
+                                 delay))
+        self.groups = page.append(studio.Group(
+            "Groups", description="To make one, select instances and press Save as Group."))
+        self.group_tiles = studio.tiles(min_tile=320, max_columns=2)
+        self.groups.append(self.group_tiles)
+        self.build_groups()
+        view = Adw.ToolbarView(content=page)
+        view.add_top_bar(Adw.HeaderBar())
+        self.set_child(view)
+
+    def build_groups(self):
+        while child := self.group_tiles.get_first_child():
+            self.group_tiles.remove(child)
+        saved = self.window.prefs["groups"]
+        self.groups.set_visible(bool(saved))
+        for name, members in sorted(saved.items()):
+            card = studio.FieldTile("Group name", name,
+                                    lambda new, old=name: self.rename(old, new), max_length=40)
+            chips = Adw.WrapBox(child_spacing=6, line_spacing=6)
+            for instance in self.window.data:
+                chip = Gtk.ToggleButton(label=instance, css_classes=["chip"],
+                                        active=instance in members)
+                chip.connect("toggled",
+                             lambda b, g=name, i=instance: self.member(g, i, b.get_active()))
+                chips.append(chip)
+            card.append(chips)
+            card.append(studio.ActionTile(
+                "Remove Group", "The instances are kept", "delete",
+                lambda g=name: self.remove_group(g), confirm=True, danger=True, arrow=False))
+            self.group_tiles.append(card)
+
+    def save(self, groups):
+        self.window.set_prefs(groups=groups)
+
+    def rename(self, old, new):
+        groups = self.window.prefs["groups"]
+        if new and new not in groups and old in groups:
+            self.save({new if g == old else g: m for g, m in groups.items()})
+        # Also when refused, to show the name it still has.
+        GLib.idle_add(self.build_groups)
+
+    def member(self, group, instance, on):
+        groups = self.window.prefs["groups"]
+        members = [m for m in groups.get(group, []) if m != instance]
+        self.save(groups | {group: sorted([*members, instance]) if on else members})
+
+    def remove_group(self, name):
+        self.save({g: m for g, m in self.window.prefs["groups"].items() if g != name})
+        self.build_groups()
+
+
+def when(timestamp):
+    return GLib.DateTime.new_from_unix_local(timestamp).format("%x") if timestamp else ""
+
+
+def pill(text, callback, *classes):
+    button = Gtk.Button(label=text, css_classes=["pill", *classes])
+    button.connect("clicked", lambda *_: callback())
+    return button
+
+
+def field(title, child):
+    """Any control on a card of its own."""
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["field-tile"])
+    box.append(studio.label(title, "strong"))
+    box.append(child)
+    return box
+
+
+def dependency_tile(name, command):
+    """A program that is installed, or the command that installs it. Pressing copies that."""
+    tile = studio.ActionTile(name, command or "Installed", "warning" if command else "check",
+                             arrow=False)
+    if command.startswith(("sudo ", "flatpak ", "yay ")):
+        tile.row.append(studio.icon("content_copy"))
+        tile.set_tooltip_text("Copy Command")
+        tile.callback = lambda: tile.get_clipboard().set(command)
+    else:
+        tile.set_can_target(False)
+        tile.set_focusable(False)
+    return tile
+
+
 class Card(Gtk.FlowBoxChild):
     def __init__(self, window, name):
         super().__init__()
-        self.name = name
-        self.avatar = Adw.Avatar(size=72, text=name, show_initials=True)
-        self.preview, self.picture = preview_button(window, name, 180, 101)
+        self.name, self.shown_state = name, None
+        self.avatar = studio.Avatar(72)
+        self.preview, self.picture = preview_button(window, name, 200, 112)
         self.image = Gtk.Stack(margin_bottom=6, vhomogeneous=False, hhomogeneous=False)
-        self.avatar.set_valign(Gtk.Align.CENTER)
         self.preview.set_halign(Gtk.Align.CENTER)
         self.image.add_child(self.avatar)
         self.image.add_child(self.preview)
-        self.title = Gtk.Label(label=name, css_classes=["title-3"],
-                               ellipsize=Pango.EllipsizeMode.END)
-        self.account = Gtk.Label(css_classes=["dim-label"], ellipsize=Pango.EllipsizeMode.END)
-        self.status = Gtk.Label(css_classes=["caption-heading"])
-        self.usage = Gtk.Label(css_classes=["caption", "dim-label", "numeric"],
+        self.title = studio.label(name, "heading-black", max_width_chars=16)
+        self.dot = Gtk.Box(css_classes=["dot"], valign=Gtk.Align.CENTER)
+        heading = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+        heading.append(self.dot)
+        heading.append(self.title)
+        self.account = Gtk.Label(css_classes=["dim"], ellipsize=Pango.EllipsizeMode.END)
+        self.status = Gtk.Label()
+        self.usage = Gtk.Label(css_classes=["caption", "dim", "numeric"],
                                ellipsize=Pango.EllipsizeMode.END)
         self.button = PlayButton(window)
-        self.view = Gtk.Button(icon_name="video-display-symbolic", css_classes=["circular"],
+        self.view = Gtk.Button(child=studio.icon("desktop_windows"), css_classes=["circular"],
                                valign=Gtk.Align.CENTER, tooltip_text=f"View {name}'s Desktop")
         self.view.connect("clicked", lambda *_: window.view_desktop(name))
-        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, margin_top=8)
+        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, margin_top=10)
         buttons.append(self.button)
         buttons.append(self.view)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        for w in (self.image, self.title, self.account, self.status, self.usage, buttons):
+        for w in (self.image, heading, self.account, self.status, self.usage, buttons):
             box.append(w)
         self.check = Gtk.CheckButton(halign=Gtk.Align.END, valign=Gtk.Align.START, visible=False,
                                      tooltip_text=f"Select {name}")
         self.check.connect("toggled", lambda *_: window.selection_changed())
-        overlay = Gtk.Overlay(child=box, css_classes=["card", "instance", "activatable"],
-                              width_request=210)
+        overlay = Gtk.Overlay(child=box, css_classes=["tile", "instance"], width_request=220)
         overlay.add_overlay(self.check)
         self.frame = overlay
         self.set_child(overlay)
 
     def update(self, data, texture):
-        self.avatar.set_text(data.account["display"] if data.account else data.name)
-        self.avatar.set_custom_image(texture)
+        window = self.button.window
+        last = data.meta["last_started"]
+        note = (data.usage_text or ("Desktop still open" if data.desktop_left_open else "")
+                or data.meta["notes"] or (f"Last played {when(last)}" if last else " "))
+        # Most refreshes change nothing, and setting the same again still costs.
+        state = (data.status, data.account_text, note, bool(data.pid), data.busy, data.desktop,
+                 data.meta, texture, window.hint)
+        preview = window.previews.textures.get(self.name)
+        self.show_preview(preview)
+        self.button.data = data
+        if state == self.shown_state:
+            return
+        self.shown_state = state
+        running = bool(data.pid)
+        studio.set_class(self.frame, "on", running)
+        self.avatar.update(data.account["display"] if data.account else data.name, texture, running)
         self.account.set_label(data.account_text)
-        self.show_preview(self.button.window.previews.textures.get(self.name))
         text, style = data.status
         self.status.set_label("● " + text)
-        self.status.set_css_classes(["caption-heading", style])
-        self.usage.set_label(data.usage_text or ("Desktop still open" if data.desktop_left_open else "")
-                             or data.meta["notes"] or " ")
+        self.status.set_css_classes(["status", style])
+        self.usage.set_label(note)
         self.button.update(data)
         self.view.set_visible(data.desktop)
         self.view.set_sensitive(not data.busy)
         # Long names are cut off on the card, and usage figures take the place of notes.
-        tip = "\n".join(filter(None, (data.name, data.account_text, data.meta["notes"])))
-        if tip != self.get_tooltip_text():
-            self.set_tooltip_text(tip)
-        set_colour(self.frame, data.meta["colour"])
+        self.set_tooltip_text("\n".join(filter(None, (data.name, data.account_text,
+                                                      data.meta["notes"]))))
+        set_colour(self.dot, data.meta["colour"])
 
     def show_preview(self, texture):
         self.picture.set_paintable(texture)
@@ -426,7 +562,9 @@ class Card(Gtk.FlowBoxChild):
 
 class ColourPicker(Gtk.Box):
     def __init__(self, colour, on_change=None):
-        super().__init__(spacing=8, valign=Gtk.Align.CENTER)
+        super().__init__(valign=Gtk.Align.CENTER)
+        swatches = Adw.WrapBox(child_spacing=8, line_spacing=8, hexpand=True)  # narrow windows
+        self.append(swatches)
         self.colour = colour
         first = None
         for name in ("", *COLOURS):
@@ -437,7 +575,7 @@ class ColourPicker(Gtk.Box):
             if button is not first:
                 button.set_group(first)
             button.connect("toggled", self.toggled, name, on_change)
-            self.append(button)
+            swatches.append(button)
 
     def toggled(self, button, name, on_change):
         if button.get_active() and name != self.colour:
@@ -446,65 +584,34 @@ class ColourPicker(Gtk.Box):
                 on_change(name)
 
 
-def colour_row(picker):
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=10, margin_bottom=12,
-                  margin_start=12, margin_end=12)
-    box.append(Gtk.Label(label="Colour", xalign=0, css_classes=["caption", "dim-label"]))
-    box.append(picker)
-    return Adw.PreferencesRow(child=box, activatable=False, focusable=False)
-
-
-def button_row(title, subtitle, label, callback, style=None):
-    row = Adw.ActionRow(title=title, subtitle=subtitle)
-    button = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=[style] if style else [])
-    button.connect("clicked", lambda *_: callback())
-    row.add_suffix(button)
-    row.set_activatable_widget(button)
-    return row
-
-
-def dependency_row(name, command):
-    """A program that is installed, or the command that installs it."""
-    row = Adw.ActionRow(title=name, subtitle=command or "Installed")
-    row.add_prefix(Gtk.Image(icon_name="dialog-warning-symbolic" if command
-                             else "object-select-symbolic"))
-    if command.startswith(("sudo ", "flatpak ")):
-        button = Gtk.Button(label="Copy Command", valign=Gtk.Align.CENTER)
-        button.connect("clicked", lambda *_: button.get_clipboard().set(command))
-        row.add_suffix(button)
-    return row
-
-
 class InstancePage(Adw.NavigationPage):
     def __init__(self, window, data):
         super().__init__(title=data.name)
-        self.window, self.name, self.inst = window, data.name, data.inst
+        self.window, self.name, self.inst, self.data = window, data.name, data.inst, data
         self.problem_rows = []
-        self.shown_problems = None
+        self.shown_problems = self.shown_links = None
+        self.disk_text, self.was_busy = "…", False
         self.syncing = False  # True while a control is changed by the app, not the user
 
         actions = Gio.SimpleActionGroup()
-        menu = Gio.Menu()
         self.stopped_actions = []
-        for key, label, needs_stop, callback in (
-                ("rename", "Rename…", True, lambda *_: window.ask_name(
+        for key, needs_stop, callback in (
+                ("rename", True, lambda *_: window.ask_name(
                     f"Rename {self.name}", "Rename", self.name,
                     lambda new: window.work(self.name, "Renaming…", core.rename, new, then=new))),
-                ("duplicate", "Duplicate…", False, lambda *_: window.ask_name(
+                ("duplicate", False, lambda *_: window.ask_name(
                     f"Duplicate {self.name}", "Duplicate", "",
                     lambda new: window.work(self.name, "Copying…", core.duplicate, new,
                                             message=f"{new} created. Start it to log in"),
                     "Settings are copied. The login is not.")),
-                ("folder", "Open Folder", False, lambda *_: window.open_path(self.inst.home)),
-                ("report", "Report Problem…", False, lambda *_: window.ask_report(self.name)),
-                ("copy-macro", "Copy Macro Settings To…", False,
-                 lambda *_: window.choose_macro_target(self.name)),
-                ("screenshot", "Save Screenshot", False, lambda *_: window.save_shot(self.name)),
-                ("delete", "Delete…", True, lambda *_: window.ask_delete(self.name))):
+                ("folder", False, lambda *_: window.open_path(self.inst.home)),
+                ("report", False, lambda *_: window.ask_report(self.name)),
+                ("copy-macro", False, lambda *_: window.choose_macro_target(self.name)),
+                ("screenshot", False, lambda *_: window.save_shot(self.name)),
+                ("delete", True, lambda *_: window.ask_delete(self.name))):
             action = Gio.SimpleAction(name=key)
             action.connect("activate", callback)
             actions.add_action(action)
-            menu.append(label, f"page.{key}")
             if needs_stop:
                 self.stopped_actions.append(action)
             if key == "screenshot":
@@ -512,141 +619,132 @@ class InstancePage(Adw.NavigationPage):
             elif key == "copy-macro":
                 self.copy_action = action
         self.insert_action_group("page", actions)
-        header = Adw.HeaderBar()
-        header.pack_end(Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu,
-                                       tooltip_text="More Options"))
 
-        page = Adw.PreferencesPage()
-        for group in (self.build_overview(), self.build_problems(), self.build_desktop(data),
-                      self.build_details(data), self.build_settings(data),
-                      self.build_performance(data), self.build_repair()):
-            page.add(group)
+        page = studio.Page()
+        for widget in (self.build_overview(), self.build_problems(), self.build_desktop(data),
+                       self.build_macro(data),
+                       self.build_sound(data), self.build_settings(data),
+                       self.build_performance(data), self.build_details(data), self.build_repair()):
+            page.append(widget)
         view = Adw.ToolbarView(content=page)
-        view.add_top_bar(header)
+        view.add_top_bar(Adw.HeaderBar())
         self.set_child(view)
         self.update(data)
-        threading.Thread(target=self.measure, daemon=True).start()
+        self.remeasure()
 
     def build_overview(self):
-        self.avatar = Adw.Avatar(size=64, text=self.name, show_initials=True)
-        exact = Pango.AttrList()
-        exact.insert(Pango.attr_insert_hyphens_new(False))  # a hyphen would look like part of a name
-        self.account, self.username = (
-            Gtk.Label(xalign=0, css_classes=[style], wrap=True, attributes=exact,
-                      wrap_mode=Pango.WrapMode.WORD_CHAR) for style in ("title-3", "dim-label"))
-        self.status = Gtk.Label(xalign=0, wrap=True)
-        self.usage = Gtk.Label(xalign=0, css_classes=["caption", "dim-label", "numeric"], wrap=True)
-        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, hexpand=True,
-                       spacing=2)
-        for w in (self.account, self.username, self.status, self.usage):
-            text.append(w)
-        self.button = PlayButton(self.window, valign=Gtk.Align.CENTER)
-        top = Gtk.Box(spacing=14, margin_bottom=14)
-        for w in (self.avatar, text, self.button):
-            top.append(w)
-
-        group = Adw.PreferencesGroup()
-        holder = Adw.PreferencesRow(activatable=False, child=top, focusable=False)
-        for side in ("top", "start", "end"):
-            top.set_property(f"margin-{side}", 14)
-        group.add(holder)
-        return group
+        self.avatar = studio.Avatar(132)
+        self.stage = studio.Stage(self.avatar)
+        self.button = PlayButton(self.window)
+        self.stage.actions.append(self.button)
+        return self.stage
 
     def build_problems(self):
-        self.problems = group = Adw.PreferencesGroup(title="Last Session", visible=False)
-        log = Gtk.Button(label="View Log", valign=Gtk.Align.CENTER, css_classes=["flat"])
-        log.connect("clicked", lambda *_: self.window.show_log(self.name))
-        group.set_header_suffix(log)
-        return group
+        self.problems = studio.Group("Last Session")
+        self.problems.set_visible(False)
+        self.problem_tiles = studio.tiles(min_tile=300, max_columns=1)
+        self.problems.append(self.problem_tiles)
+        return self.problems
 
     def build_desktop(self, data):
-        self.desktop_group = group = Adw.PreferencesGroup()
-        self.runtime = Adw.ComboRow(
-            title="Run with", model=Gtk.StringList.new([p.NAME for p in core.RUNTIMES.values()]),
-            selected=[*core.RUNTIMES].index(data.runtime))
-        self.runtime.connect("notify::selected", self.change_runtime)
-        self.desktop = Adw.SwitchRow(title="Separate desktop", active=data.meta["separate_desktop"])
-        self.desktop.connect("notify::active", self.toggle_desktop)
-        self.desktop_row = Adw.ActionRow()
-        self.view_button = Gtk.Button(label="View", valign=Gtk.Align.CENTER)
-        self.view_button.connect("clicked", lambda *_: self.window.view_desktop(self.name))
-        self.stop_button = Gtk.Button(label="Stop", valign=Gtk.Align.CENTER)
-        self.stop_button.connect("clicked", lambda *_: self.window.ask_stop_desktops([self.name]))
-        self.desktop_row.add_suffix(self.view_button)
-        self.desktop_row.add_suffix(self.stop_button)
-        self.needed_row, self.shown_hint = None, ""
-        self.macro = Adw.SwitchRow(title="Also start Revolution Macro",
-                                   subtitle="Blocks your input to the game while it plays. "
-                                            "Roblox may moderate accounts that use macros",
-                                   active=data.meta["start_macro"])
-        self.macro.connect("notify::active", lambda r, _: self.save(start_macro=r.get_active()))
-        self.macro_button = Gtk.Button(label="View", valign=Gtk.Align.CENTER,
-                                       tooltip_text="View the Macro's Window")
-        self.macro_button.connect("clicked", lambda *_: self.window.work(
-            self.name, "Opening macro…", core.view_desktop, "side"))
-        self.macro.add_suffix(self.macro_button)
-        self.preview, self.picture = preview_button(self.window, self.name, -1, 200)
+        self.desktop_group = group = studio.Group("Screen")
+        self.preview, self.picture = preview_button(self.window, self.name, -1, 260)
         self.picture.set_content_fit(Gtk.ContentFit.CONTAIN)
-        hide = Gtk.Button(icon_name="view-conceal-symbolic", tooltip_text="Hide Preview",
+        hide = Gtk.Button(child=studio.icon("close"), tooltip_text="Hide Preview",
                           css_classes=["osd", "circular"], halign=Gtk.Align.END,
                           valign=Gtk.Align.START, margin_top=8, margin_end=8)
         hide.connect("clicked", lambda *_: self.save(preview=False))
-        overlay = Gtk.Overlay(child=self.preview)
-        overlay.add_overlay(hide)
-        self.show_button = Gtk.Button(icon_name="view-reveal-symbolic", tooltip_text="Show Preview",
-                                      valign=Gtk.Align.CENTER, css_classes=["flat"])
-        self.show_button.connect("clicked", lambda *_: self.save(preview=True))
-        self.desktop_row.add_suffix(self.show_button)
-        self.preview_row = Adw.PreferencesRow(child=overlay, activatable=False, visible=False,
-                                              focusable=False)
-        self.size = Adw.ComboRow(
-            title="Desktop size", subtitle="Smaller is lighter, but the macro may not recognise the game",
-            model=Gtk.StringList.new([s.replace("x", " × ") for s in desktop.MAIN_SIZES]),
-            selected=desktop.MAIN_SIZES[1:].count(data.meta["desktop_size"]))
+        self.preview_row = Gtk.Overlay(child=self.preview, visible=False)
+        self.preview_row.add_overlay(hide)
+
+        self.desktop = studio.SwitchTile("Separate desktop", "", "desktop_windows",
+                                         data.meta["separate_desktop"])
+        self.desktop.connect("notify::active", self.toggle_desktop)
+        self.view_button = studio.ActionTile("View", "", "visibility",
+                                             lambda: self.window.view_desktop(self.name))
+        self.stop_button = studio.ActionTile(
+            "Stop Desktop", "Closes everything on it", "stop",
+            lambda: self.window.ask_stop_desktops([self.name]), danger=True, arrow=False)
+        self.show_button = studio.ActionTile("Show Preview", "A live picture of it", "visibility",
+                                             lambda: self.save(preview=True), arrow=False)
+        self.desktop_row = studio.tiles(self.view_button, self.stop_button, self.show_button)
+        self.needed_row, self.shown_hint = None, ""
+
+        self.runtime = studio.ChoiceDeck(
+            "Run with", [(p.NAME, "Any number at once" if p is nightcap else "Unstable, one at once",
+                          "sports_esports" if p is nightcap else "science")
+                         for p in core.RUNTIMES.values()], [*core.RUNTIMES].index(data.runtime))
+        self.runtime.connect("notify::selected", self.change_runtime)
+        self.size = studio.ChoiceDeck(
+            "Desktop size", [(s.replace("x", " × "), "Sharpest" if n == 0 else "Lighter", "monitor")
+                             for n, s in enumerate(desktop.MAIN_SIZES)],
+            desktop.MAIN_SIZES[1:].count(data.meta["desktop_size"]),
+            subtitle="The macro may not recognise the game on the smaller one")
         self.size.connect("notify::selected", lambda r, _: self.save(
             desktop_size=desktop.MAIN_SIZES[r.get_selected()]))
-        self.session = Adw.ActionRow(title="Macro session", css_classes=["property"])
-        for row in (self.preview_row, self.runtime, self.desktop, self.macro, self.session,
-                    self.desktop_row, self.size):
-            group.add(row)
+        for widget in (self.preview_row, self.desktop, self.desktop_row, self.runtime, self.size):
+            group.append(widget)
         return group
 
-    def build_details(self, data):
-        group = Adw.PreferencesGroup()
-        self.played = Adw.ActionRow(title="Playtime", css_classes=["property"])
-        self.disk = Adw.ActionRow(title="Disk use", subtitle="Measuring…", css_classes=["property"])
-        colour = colour_row(ColourPicker(data.meta["colour"], lambda c: self.save(colour=c)))
-        notes = Adw.EntryRow(title="Notes", text=data.meta["notes"], show_apply_button=True)
-        notes.connect("apply", lambda *_: self.save(notes=notes.get_text().strip()[:200]))
-        self.volume = volume = Adw.SpinRow.new_with_range(0, 100, 10)
-        volume.set_title("Game volume (%)")
-        volume.set_value(data.meta["volume"])
-        volume.connect("notify::value", lambda r, _: self.window.set_volume(
-            self.name, int(r.get_value())))
-        for row in (self.played, self.disk, volume, colour, notes):
-            group.add(row)
-        return group
+    def build_macro(self, data):
+        self.macro = studio.SwitchTile(
+            "Also start Revolution Macro", "Blocks your input to the game while it plays. Roblox "
+            "may moderate accounts that use macros", "play_arrow", data.meta["start_macro"])
+        self.macro.connect("notify::active",
+                           lambda r, _: self.save(start_macro=r.get_active()))
+        self.macro_mode = studio.SwitchTile(
+            "Macro performance mode", "Lowest graphics and 30 FPS, the most the macro looks at. "
+            "Turn it off if the macro misses things", "speed", data.meta["macro_mode"])
+        self.macro_mode.connect("notify::active", self.toggle_macro_mode)
+        self.session = studio.ActionTile("Macro session", "", "description", arrow=False)
+        self.session.set_can_target(False)
+        self.session.set_focusable(False)
+        self.macro_button = studio.ActionTile(
+            "View Macro", "Opens the macro's window", "visibility",
+            lambda: self.window.work(self.name, "Opening macro…", core.view_desktop, "side"))
+        self.copy_tile = studio.ActionTile("Copy Macro Settings To…", "Another instance",
+                                           "content_copy")
+        self.copy_tile.set_action_name("page.copy-macro")
+        self.macro_group = studio.Group(
+            "Revolution Macro", self.macro, self.session,
+            studio.tiles(self.macro_button, self.copy_tile, min_tile=240, max_columns=2),
+            self.macro_mode)
+        return self.macro_group
+
+    def build_sound(self, data):
+        self.volume = studio.SliderTile(
+            "Game volume", data.meta["volume"], 100, 5, lambda v: f"{v}%",
+            lambda v: self.window.set_volume(self.name, v), symbol="volume_up")
+        self.mute = studio.SwitchTile("Mute", "Silence only this game", "volume_off",
+                                      data.meta["muted"])
+        self.mute.connect("notify::active", self.toggle_mute)
+        return studio.Group("Sound", studio.tiles(self.volume, self.mute, min_tile=260,
+                                                  max_columns=2))
 
     def build_settings(self, data):
-        self.settings_group = group = Adw.PreferencesGroup(title="Settings")
-        self.sober_rows, self.graphics_row, self.config_error = [], None, ""
-        if data.runtime == "sober":  # Nightcap has a settings window of its own
-            self.build_sober_settings(group)
-        self.fps_values = sorted({*roblox_data.FPS_CHOICES, self.inst.fps})  # keep a custom value
-        fps = Adw.ComboRow(title="Frame rate limit",
-                           subtitle="Roblox's own setting, also in its in-game menu",
-                           model=Gtk.StringList.new(["60 FPS (default)" if v == -1 else f"{v} FPS"
-                                                     for v in self.fps_values]),
-                           selected=self.fps_values.index(self.inst.fps))
-        fps.connect("notify::selected", lambda r, _: self.window.attempt(
-            lambda: self.inst.apply_fps(self.fps_values[r.get_selected()])))
-        self.fps_row = fps
-        group.add(fps)
         self.apply_all = Gtk.Button(
             label="Apply to All…", valign=Gtk.Align.CENTER, css_classes=["flat"],
             tooltip_text="Copy these settings to every other instance")
         self.apply_all.connect("clicked", lambda *_: self.ask_apply_all())
-        group.set_header_suffix(self.apply_all)
+        self.settings_group = group = studio.Group("Graphics", suffix=self.apply_all)
+        self.fps_values = sorted({*roblox_data.FPS_CHOICES, self.inst.fps})  # keep a custom value
+        self.fps_row = studio.ChoiceDeck(
+            "Frame rate limit",
+            [(f"{60 if v == -1 else v} FPS", "Default" if v == -1 else "", "speed")
+             for v in self.fps_values], self.fps_values.index(self.inst.fps), chips=True,
+            subtitle="Roblox's own setting, also in its in-game menu")
+        self.fps_row.connect("notify::selected", self.change_fps)
+        group.append(self.fps_row)
+        quality = self.inst.quality
+        self.quality = studio.SliderTile(
+            "Graphics quality", quality or 0, max(10, quality or 0), 1,
+            lambda v: "Automatic" if v == 0 else f"Level {v}",
+            lambda v: self.window.attempt(lambda: self.inst.apply_quality(v)), symbol="hd")
+        self.quality.set_visible(quality is not None)
+        group.append(self.quality)
+        self.sober_rows, self.graphics_row, self.config_error = [], None, ""
+        if data.runtime == "sober":  # Nightcap has a settings window of its own
+            self.build_sober_settings(group)
         return group
 
     def build_sober_settings(self, group):
@@ -654,64 +752,88 @@ class InstancePage(Adw.NavigationPage):
             config = sober.read_config(self.inst.home / sober.CONFIG)
         except sober.ConfigError as e:
             config, self.config_error = {}, str(e)
+        switches = []
         for key, title, subtitle, default, choices in sober.SETTINGS:
             value = config.get(key, default)
             if choices:
                 values = [c[0] for c in choices]
-                row = Adw.ComboRow(title=title, subtitle=subtitle,
-                                   model=Gtk.StringList.new([c[1] for c in choices]),
-                                   selected=values.index(value) if value in values else 0)
+                row = studio.ChoiceDeck(title, [(c[1], "", "tune") for c in choices],
+                                        values.index(value) if value in values else 0,
+                                        chips=True, subtitle=subtitle)
                 row.connect("notify::selected",
                             lambda r, _, k=key, v=values: self.set_option(k, v[r.get_selected()]))
+                group.append(row)
             else:
-                row = Adw.SwitchRow(title=title, subtitle=subtitle, active=value is True)
+                row = studio.SwitchTile(title, subtitle, "tune", value is True)
                 row.connect("notify::active", lambda r, _, k=key: self.set_option(k, r.get_active()))
+                switches.append(row)
             if key == "graphics_optimization_mode":
                 self.graphics_row = row
             self.sober_rows.append(row)
-            group.add(row)
+        group.append(studio.tiles(*switches, min_tile=220, max_columns=3))
 
     def build_performance(self, data):
-        self.performance_group = group = Adw.PreferencesGroup(
-            title="Performance", description="Limits apply the next time this instance starts.")
-        self.low = Adw.SwitchRow(title="Low-resource mode", active=data.meta["low_resource"],
-                                 subtitle="Performance graphics, for instances in the background",
-                                 visible=data.runtime == "sober")
+        self.performance_group = group = studio.Group(
+            "Limits", description="Apply the next time this instance starts.")
+        self.low = studio.SwitchTile("Low-resource mode",
+                                     "Performance graphics, for instances in the background",
+                                     "eco", data.meta["low_resource"])
+        self.low.set_visible(data.runtime == "sober")
         self.low.connect("notify::active", self.toggle_low)
-        group.add(self.low)
-        self.macro_mode = Adw.SwitchRow(
-            title="Macro performance mode", active=data.meta["macro_mode"],
-            subtitle="Lowest graphics and 30 FPS, the most the macro looks at. "
-                     "Turn it off if the macro misses things")
-        self.macro_mode.connect("notify::active", self.toggle_macro_mode)
-        group.add(self.macro_mode)
+        group.append(self.low)
         total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2**30
-        for key, title, subtitle, top in (
-                ("cpu_limit", "CPU limit", "Processor threads it may use. 0 means no limit",
-                 os.cpu_count()),
-                ("memory_limit", "Memory limit (GiB)",
-                 "Slows down above this. 0 means no limit; below 2 may stutter", max(total, 1))):
-            row = Adw.SpinRow.new_with_range(0, top, 1)
-            row.set_title(title)
-            row.set_subtitle(subtitle)
-            row.set_value(data.meta[key])
-            row.connect("notify::value", lambda r, _, k=key: self.save(**{k: int(r.get_value())}))
-            group.add(row)
+        sliders = [studio.SliderTile(
+            title, data.meta[key], top, 1, lambda v, unit=unit: f"{v} {unit}" if v else "No limit",
+            lambda v, k=key: self.save(**{k: v}), symbol=symbol)
+            for key, title, top, unit, symbol in (
+                ("cpu_limit", "Processor threads", os.cpu_count(), "threads", "speed"),
+                ("memory_limit", "Memory", max(total, 1), "GiB", "memory"))]
+        group.append(studio.tiles(*sliders, min_tile=260, max_columns=2))
+        group.append(studio.label("Below 2 GiB the game may stutter.", "dim", "caption",
+                                  wrap=True, margin_start=4))
+        return group
+
+    def build_details(self, data):
+        group = studio.Group("This Instance")
+        colour = field("Colour", ColourPicker(data.meta["colour"], lambda c: self.save(colour=c)))
+        notes = studio.FieldTile("Notes", data.meta["notes"], lambda text: self.save(notes=text),
+                                 "What is this account for?", max_length=200)
+        group.append(studio.tiles(colour, notes, min_tile=300, max_columns=2))
+        self.links = studio.tiles(min_tile=220, max_columns=3)
+        group.append(self.links)
+        tools = []
+        for key, title, subtitle, symbol in (
+                ("rename", "Rename…", "While stopped", "edit"),
+                ("duplicate", "Duplicate…", "Settings, not the login", "content_copy"),
+                ("folder", "Open Folder", "This instance's files", "folder_open"),
+                ("screenshot", "Save Screenshot", "Of its desktop", "photo_camera")):
+            tile = studio.ActionTile(title, subtitle, symbol, arrow=False)
+            tile.set_action_name(f"page.{key}")
+            tools.append(tile)
+        group.append(studio.tiles(*tools))
         return group
 
     def build_repair(self):
-        group = Adw.PreferencesGroup(title="Logs and Repair")
-        self.cache_row = button_row("Clear cache", "Fixes missing textures and frees space",
-                                    "Clear", self.ask_clear)
-        self.copy_row = button_row("Re-copy Roblox files", "Fixes a broken install. Keeps your login",
-                                   "Re-copy", lambda: self.window.work(
-                                       self.name, "Copying Roblox files…", core.recopy_files,
-                                       message="Roblox files replaced"))
-        for row in (button_row("Log", "What was reported last time. Login details are hidden",
-                               "View", lambda: self.window.show_log(self.name)),
-                    self.cache_row, self.copy_row):
-            group.add(row)
-        return group
+        self.cache_row = studio.ActionTile(
+            "Clear Cache", "Fixes missing textures and frees space", "cleaning_services",
+            lambda: self.window.work(self.name, "Clearing cache…", core.clear_cache,
+                                     message="Cache cleared"), confirm=True)
+        self.copy_row = studio.ActionTile(
+            "Re-copy Roblox Files", "Fixes a broken install. Keeps your login", "restart_alt",
+            lambda: self.window.work(self.name, "Copying Roblox files…", core.recopy_files,
+                                     message="Roblox files replaced"), confirm=True)
+        log = studio.ActionTile("View Log", "Login details are hidden", "description",
+                                lambda: self.window.show_log(self.name))
+        report_tile = studio.ActionTile("Report Problem…", "Saves logs in one file", "bug_report")
+        report_tile.set_action_name("page.report")
+        delete = studio.ActionTile("Delete…", "Its login and data, for good", "delete",
+                                   danger=True)
+        delete.set_action_name("page.delete")
+        return studio.Group("Logs and Repair", studio.tiles(
+            log, report_tile, self.cache_row, self.copy_row, delete, min_tile=240, max_columns=2))
+
+    def remeasure(self):
+        threading.Thread(target=self.measure, daemon=True).start()
 
     def measure(self):
         try:
@@ -719,34 +841,44 @@ class InstancePage(Adw.NavigationPage):
             text = size(int(out.stdout.split()[0]))
         except (OSError, ValueError, IndexError):
             text = "Unknown"
-        GLib.idle_add(self.disk.set_subtitle, text)
+        GLib.idle_add(self.measured, text)
 
-    def update(self, data):
-        idle = not data.pid and not data.busy
-        self.avatar.set_text(data.account["display"] if data.account else data.name)
-        self.avatar.set_custom_image(self.window.texture(data))
-        name, second = data.account_names
-        self.account.set_label(name)
-        self.username.set_label(second)
-        self.username.set_visible(bool(second))
-        text, style = data.status
-        self.status.set_label("● " + text)
-        self.status.set_css_classes([style])
-        self.usage.set_label(data.usage_text)
-        self.usage.set_visible(bool(data.usage_text))
-        self.button.update(data)
+    def measured(self, text):
+        self.disk_text = text
+        self.show_stage()
+
+    def show_stage(self):
+        data = self.data
         total = data.meta["playtime"]
         if data.meta["session_open"]:
             total += time.time() - data.meta["last_started"]
         last = data.meta["last_started"]
-        when = GLib.DateTime.new_from_unix_local(last).format("%x %H:%M") if last else ""
-        self.played.set_subtitle(f"{duration(total)} · last played {when}" if last else "Not played yet")
+        played = duration(total).replace("under a minute", "< 1 min")
+        facts = [(played if last else "None yet", "Playtime"),
+                 (when(last) or "Never", "Last played"), (self.disk_text, "Disk use")]
+        text, _ = data.status
+        line = data.usage_text or ("Desktop still open" if data.desktop_left_open
+                                   else data.meta["notes"])
+        self.stage.say(data.account_text, text, line, facts, on=bool(data.pid))
+
+    def update(self, data):
+        self.data = data
+        idle = not data.pid and not data.busy
+        self.avatar.update(data.account["display"] if data.account else data.name,
+                           self.window.texture(data), bool(data.pid))
+        self.show_stage()
+        self.button.update(data)
 
         for action in self.stopped_actions:
             action.set_enabled(idle and not data.desktop)
         self.update_desktop(data)
         easy = data.meta["macro_mode"]  # it sets the frame rate and graphics itself
+        self.mute.set_active(data.meta["muted"])
+        self.volume.set_value(data.meta["volume"])
         self.fps_row.set_sensitive(idle and not easy)
+        self.quality.set_sensitive(idle and not easy)
+        if idle and self.inst.fps in self.fps_values:  # it may have changed elsewhere
+            self.fps_row.set_selected(self.fps_values.index(self.inst.fps))
         editable = idle and not self.config_error
         for row in self.sober_rows:
             row.set_sensitive(editable and not (row is self.graphics_row and self.low.get_active()))
@@ -755,73 +887,123 @@ class InstancePage(Adw.NavigationPage):
         self.apply_all.set_visible(len(self.window.data) > 1)
         self.macro_mode.set_visible(core.macro_installed() or easy)
         self.macro_mode.set_sensitive(idle and not data.desktop)
-        self.copy_action.set_enabled((data.inst.home / macro_data.SETTINGS).exists()
-                                     and len(self.window.data) > 1)
         self.settings_group.set_description(
             self.config_error or ("" if idle else "Stop this instance to change its settings."))
         self.cache_row.set_sensitive(idle)
         self.copy_row.set_sensitive(idle)
+        self.update_links(data)
+        if self.was_busy and not data.busy:
+            self.remeasure()  # clearing the cache or copying changed it
+        self.was_busy = bool(data.busy)
 
         # Reading the log is only worth it when the outcome may have changed.
         key = (data.pid, data.meta["last_ended"], data.meta["unexpected"])
         if key != self.shown_problems:
             self.shown_problems = key
-            for row in self.problem_rows:
-                self.problems.remove(row)
-            found = [] if data.pid else roblox_data.problems(
-                roblox_data.tail(self.inst.log), self.inst.program.PROBLEMS)
-            if not found and data.meta["unexpected"]:
-                found = [("Closed unexpectedly", "The log may say why. If it keeps happening, "
-                                                 "clear the cache or re-copy the Roblox files.")]
-            self.problem_rows = [Adw.ActionRow(title=t, subtitle=a, icon_name="dialog-warning-symbolic")
-                                 for t, a in found]
-            for row in self.problem_rows:
-                self.problems.add(row)
-            self.problems.set_visible(bool(found))
+            threading.Thread(target=self.find_problems, args=(key, data), daemon=True).start()
+
+    def find_problems(self, key, data):
+        found = [] if data.pid else roblox_data.problems(
+            roblox_data.tail(self.inst.log), self.inst.program.PROBLEMS)
+        if not found and data.meta["unexpected"]:
+            found = [("Closed unexpectedly", "The log may say why. If it keeps happening, "
+                                             "clear the cache or re-copy the Roblox files.")]
+        GLib.idle_add(self.show_problems, key, found)
+
+    def show_problems(self, key, found):
+        if key != self.shown_problems:
+            return  # a newer look is on its way
+        while child := self.problem_tiles.get_first_child():
+            self.problem_tiles.remove(child)
+        self.problem_rows = [studio.ActionTile(t, a, "warning", danger=True, arrow=False)
+                             for t, a in found]
+        for row in self.problem_rows:
+            row.set_can_target(False)
+            self.problem_tiles.append(row)
+        if found:
+            self.problem_tiles.append(studio.tiles(
+                studio.ActionTile("Play Again", "", "play_arrow",
+                                  lambda: self.window.start_many([self.name])),
+                studio.ActionTile("View Log", "", "description",
+                                  lambda: self.window.show_log(self.name)),
+                max_columns=2))
+        self.problems.set_visible(bool(found))
+
+    def update_links(self, data):
+        links = (sorted(data.meta["links"]), bool(data.busy))
+        if links == self.shown_links:
+            return
+        self.shown_links = links
+        while child := self.links.get_first_child():
+            self.links.remove(child)
+        tiles = [studio.ActionTile(
+            title, "Join saved link", "link",
+            lambda t=title: self.window.join(self.name, self.inst.meta["links"].get(t, "")))
+            for title in links[0]]
+        tiles.append(studio.ActionTile("Join with a Link…", "A game or private server", "add_link",
+                                       lambda: self.window.ask_link(self.name)))
+        for tile in tiles:
+            tile.set_sensitive(not data.busy)
+            self.links.append(tile)
 
     def update_desktop(self, data):
-        hint = desktop_hint()
+        hint = self.window.hint
         if hint != self.shown_hint:
             self.shown_hint = hint
             if self.needed_row:
                 self.desktop_group.remove(self.needed_row)
-            self.needed_row = dependency_row("More programs needed", hint) if hint else None
+            self.needed_row = dependency_tile("More programs needed", hint) if hint else None
             if self.needed_row:
-                self.desktop_group.add(self.needed_row)
+                self.desktop_group.append(self.needed_row)
         self.show_preview(self.window.previews.textures.get(self.name))
         on = data.meta["separate_desktop"]
         locked = data.pid or data.busy or data.desktop
+        why = ("Stop the desktop to change this" if data.desktop
+               else "Stop this instance to change this" if data.pid else "")
         if not data.busy:  # as below
             self.runtime.set_selected([*core.RUNTIMES].index(data.runtime))
         self.runtime.set_sensitive(not locked)
-        self.runtime.set_subtitle("Stop the desktop to change this" if data.desktop
-                                  else "Stop this instance to change this" if data.pid
-                                  else "Unstable. Only one Sober can run at a time"
-                                  if data.runtime == "sober" else "Any number can run together")
+        self.runtime.set_subtitle(why or ("Unstable. Only one Sober can run at a time"
+                                          if data.runtime == "sober"
+                                          else "Any number can run together"))
         if not data.busy:
             self.desktop.set_active(on)  # undoes a change that could not be saved
         self.desktop.set_sensitive(not locked and (on or not hint))
-        self.desktop.set_subtitle("Stop the desktop to change this" if data.desktop
-                                  else "Stop this instance to change this" if data.pid
-                                  else "Runs hidden, with its own pointer and keyboard")
-        self.macro.set_active(data.meta["start_macro"])  # the Play menu changes it too
-        self.macro.set_visible(on and core.macro_installed())
+        self.desktop.set_subtitle(why or "Runs hidden, with its own pointer and keyboard")
         self.size.set_visible(on)
         self.size.set_sensitive(not locked)
-        self.session.set_visible(bool(data.macro_text))
-        self.session.set_subtitle(GLib.markup_escape_text(data.macro_text))
-        self.macro_button.set_visible(data.desktop and data.meta["start_macro"])
-        self.macro_button.set_sensitive(not data.busy)
+        self.update_macro(data, on)
         self.desktop_row.set_visible(data.desktop or on)
-        self.desktop_row.set_title("Desktop open" if data.desktop else "Desktop closed")
-        self.desktop_row.set_subtitle("Uses memory until you stop it" if data.desktop
-                                      else "Opens when the instance starts")
+        self.view_button.set_subtitle("Desktop open, using memory" if data.desktop
+                                      else "Opens the desktop")
         self.view_button.set_sensitive(not data.busy)
         self.stop_button.set_visible(data.desktop)
         self.show_button.set_visible(data.desktop and self.window.prefs["previews"]
                                      and not data.meta["preview"])
         self.shot_action.set_enabled(data.desktop and not data.busy)
         self.stop_button.set_sensitive(not data.busy)
+
+    def update_macro(self, data, on):
+        installed = core.macro_installed()
+        self.macro.set_active(data.meta["start_macro"])  # the Play menu changes it too
+        self.macro.set_visible(on and installed)
+        self.session.set_visible(bool(data.macro_text))
+        self.session.set_subtitle(data.macro_text)
+        self.macro_button.set_visible(data.desktop and data.meta["start_macro"])
+        self.macro_button.set_sensitive(not data.busy)
+        copyable = (data.inst.home / macro_data.SETTINGS).exists() and len(self.window.data) > 1
+        self.copy_action.set_enabled(copyable)
+        self.copy_tile.set_visible(copyable)
+        self.macro_group.set_visible(installed or data.meta["macro_mode"] or bool(data.macro_text))
+
+    def toggle_mute(self, row, _):
+        if row.get_active() != self.inst.meta["muted"]:
+            self.window.set_muted(self.name, row.get_active())
+
+    def change_fps(self, row, _):
+        fps = self.fps_values[row.get_selected()]
+        if fps != self.inst.fps:
+            self.window.attempt(lambda: self.inst.apply_fps(fps))
 
     def show_preview(self, texture):
         self.picture.set_paintable(texture)
@@ -864,13 +1046,6 @@ class InstancePage(Adw.NavigationPage):
             # Opens the page again, since this changes other settings on it.
             self.window.work(self.name, "Saving…", core.set_macro_mode, row.get_active(),
                              then=self.name)
-
-    def ask_clear(self):
-        self.window.confirm(f"Clear {self.name}'s cache?",
-                            "The first start afterwards will be slower. Your login is kept.",
-                            "Clear", lambda: self.window.work(
-                                self.name, "Clearing cache…", core.clear_cache,
-                                message="Cache cleared"))
 
     def ask_apply_all(self):
         uses_sober = self.inst.runtime == "sober"
@@ -944,11 +1119,17 @@ class WallPage(Adw.NavigationPage):
         super().__init__(title="All Desktops")
         self.window, self.pictures = window, {}
         self.flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
-                                valign=Gtk.Align.START, max_children_per_line=4, row_spacing=12,
-                                column_spacing=12, margin_top=12, margin_bottom=12,
-                                margin_start=12, margin_end=12)
-        view = Adw.ToolbarView(content=Gtk.ScrolledWindow(
-            child=self.flow, hscrollbar_policy=Gtk.PolicyType.NEVER))
+                                valign=Gtk.Align.START, max_children_per_line=4, row_spacing=10,
+                                column_spacing=10, margin_top=12, margin_bottom=12,
+                                margin_start=12, margin_end=12, css_classes=["card-grid"])
+        self.flow.set_sort_func(lambda a, b: (a.key > b.key) - (a.key < b.key))
+        self.stack = Gtk.Stack()
+        self.stack.add_named(Gtk.ScrolledWindow(child=self.flow,
+                                                hscrollbar_policy=Gtk.PolicyType.NEVER), "wall")
+        self.stack.add_named(Adw.StatusPage(
+            icon_name="video-display-symbolic", title="No Desktops Open",
+            description="Play on a separate desktop to see it here."), "none")
+        view = Adw.ToolbarView(content=self.stack)
         view.add_top_bar(Adw.HeaderBar())
         self.set_child(view)
         self.update()
@@ -959,16 +1140,36 @@ class WallPage(Adw.NavigationPage):
             self.flow.remove(self.pictures.pop(name)[0])
         for name, data in shown.items():
             if name not in self.pictures:
-                button, picture = preview_button(self.window, name, 320, 180)
-                label = Gtk.Label(ellipsize=Pango.EllipsizeMode.END)
-                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-                box.append(button)
-                box.append(label)
-                child = Gtk.FlowBoxChild(child=box, focusable=False)
-                self.flow.append(child)
-                self.pictures[name] = child, picture, label
-                self.show_preview(name, self.window.previews.textures.get(name))
-            self.pictures[name][2].set_label(f"{name} · {data.status[0]}")
+                self.add(name)
+            child, _, text = self.pictures[name]
+            text.set_label(f"{name} · {data.status[0]}")
+            muted = data.meta["muted"]
+            child.mute.set_child(studio.icon("volume_off" if muted else "volume_up"))
+            child.mute.set_tooltip_text("Unmute Game" if muted else "Mute Game")
+            child.mute.set_sensitive(bool(data.pid) and not data.busy)
+            child.key = (not data.pid, name)
+            studio.set_class(child.get_child(), "on", bool(data.pid))
+        self.flow.invalidate_sort()
+        self.stack.set_visible_child_name("wall" if shown else "none")
+
+    def add(self, name):
+        button, picture = preview_button(self.window, name, 320, 180)
+        text = studio.label("", "strong", hexpand=True)
+        mute = Gtk.Button(css_classes=["circular", "flat"])
+        mute.connect("clicked", lambda *_: self.window.set_muted(
+            name, not self.window.data[name].meta["muted"]))
+        foot = Gtk.Box(spacing=8)
+        foot.append(text)
+        foot.append(mute)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
+                      css_classes=["tile", "instance"])
+        box.append(button)
+        box.append(foot)
+        child = Gtk.FlowBoxChild(child=box, focusable=False)
+        child.mute, child.key = mute, (True, name)
+        self.flow.append(child)
+        self.pictures[name] = child, picture, text
+        self.show_preview(name, self.window.previews.textures.get(name))
 
     def show_preview(self, name, texture):
         if name in self.pictures:
@@ -977,17 +1178,19 @@ class WallPage(Adw.NavigationPage):
 
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
-        super().__init__(application=app, title=APP_NAME, default_width=820, default_height=640,
-                         width_request=360, height_request=400)
+        super().__init__(application=app, title=APP_NAME, default_width=940, default_height=760,
+                         width_request=360, height_request=400, css_classes=["studio"])
         self.busy, self.data, self.cards = {}, {}, {}
         self.prefs = core.settings()
+        self.hint = desktop_hint()
         self.selecting = False
         self.cancelled = set()  # instances to stop, or not start, once their launch step ends
         self.avatars = Avatars(lambda: self.refresh())
         self.previews = Previews(self.show_preview)
         self.sound = ThreadPoolExecutor(max_workers=1)
         self.muting = None
-        self.macro_logs = {}
+        self.macro_logs, self.macro_reads, self.macro_texts = {}, {}, {}
+        self.reader = ThreadPoolExecutor(max_workers=1)  # the macro's log can be many megabytes
 
         self.nav = Adw.NavigationView()
         self.nav.add(self.build_main())
@@ -996,8 +1199,9 @@ class Window(Adw.ApplicationWindow):
         self.connect("notify::suspended", lambda *_: self.refresh())
         self.toasts = Adw.ToastOverlay(child=self.nav)
         self.set_content(self.toasts)
-        narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 620sp"))
-        narrow.add_setter(self.bar, "orientation", Gtk.Orientation.VERTICAL)
+        # On a narrow window the title matters more than the words beside the plus.
+        narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 420sp"))
+        narrow.add_setter(self.new_button.get_child(), "label", "")
         self.add_breakpoint(narrow)
 
         self.refresh()
@@ -1016,9 +1220,9 @@ class Window(Adw.ApplicationWindow):
         new.connect("clicked", lambda *_: self.ask_create())
         header.pack_start(new)
         menu = Gio.Menu()
-        for label, action in (("Preferences", "app.preferences"), ("Welcome Guide", "app.welcome"),
-                              (f"About {APP_NAME}", "app.about"), ("Quit", "app.quit")):
-            menu.append(label, action)
+        for text, action in (("Preferences", "app.preferences"), ("Welcome Guide", "app.welcome"),
+                             (f"About {APP_NAME}", "app.about"), ("Quit", "app.quit")):
+            menu.append(text, action)
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu,
                                        tooltip_text="Main Menu", primary=True))
         self.select_button = Gtk.ToggleButton(icon_name="selection-mode-symbolic",
@@ -1030,66 +1234,64 @@ class Window(Adw.ApplicationWindow):
         self.wall_button.connect("clicked", lambda *_: self.nav.push(WallPage(self)))
         header.pack_end(self.wall_button)
 
-        self.search = Gtk.SearchEntry(placeholder_text="Search instances", hexpand=True,
+        page = studio.Page(width=1100)
+        self.stage = page.append(studio.Stage(studio.Badge("sports_esports", size=132, big=True)))
+        self.start_all = pill("Start All", lambda: self.start_together(self.shown()),
+                              "suggested-action")
+        self.stop_all = pill("Stop All", lambda: self.stop_many(self.shown()))
+        self.stage.actions.append(self.start_all)
+        self.stage.actions.append(self.stop_all)
+
+        self.search = Gtk.SearchEntry(placeholder_text="Search instances",
                                       tooltip_text="Search (Ctrl+F)")
         self.search.connect("search-changed", lambda *_: self.filter_cards())
         self.search.connect("stop-search", lambda entry: entry.set_text(""))
+        page.append(self.search)
         self.group_names = [None]
-        self.group = Gtk.DropDown(model=Gtk.StringList.new(["All instances"]),
-                                  tooltip_text="Show a group")
-        # The button's label may shrink, so a long group name cannot widen the window.
-        self.group.set_list_factory(self.group.get_factory())
-        short = Gtk.SignalListItemFactory()
-        short.connect("setup", lambda _, item: item.set_child(
-            Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=20)))
-        short.connect("bind", lambda _, item: item.get_child().set_label(
-            item.get_item().get_string()))
-        self.group.set_factory(short)
+        self.group = page.append(studio.ChoiceDeck("", [("All instances", "", "")], chips=True))
         self.group.connect("notify::selected", lambda *_: self.filter_cards())
-        self.start_all = Gtk.Button(label="Start All")
-        self.start_all.connect("clicked", lambda *_: self.start_together(self.shown()))
-        self.stop_all = Gtk.Button(label="Stop All")
-        self.stop_all.connect("clicked", lambda *_: self.stop_many(self.shown()))
-        spacer = Gtk.Box(hexpand=True)
-        controls = Gtk.Box(spacing=8)
-        for w in (self.group, spacer, self.start_all, self.stop_all):
-            controls.append(w)
-        self.bar = Gtk.Box(spacing=8, margin_top=12, margin_start=18, margin_end=18)
-        self.bar.append(self.search)
-        self.bar.append(controls)
 
         self.flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
                                 valign=Gtk.Align.START, activate_on_single_click=True,
-                                min_children_per_line=1, max_children_per_line=5,
-                                row_spacing=6, column_spacing=6, margin_top=12, margin_bottom=18,
-                                margin_start=12, margin_end=12)
+                                min_children_per_line=1, max_children_per_line=4,
+                                row_spacing=10, column_spacing=10, css_classes=["card-grid"])
         self.flow.connect("child-activated", self.card_activated)
-        grid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        grid.append(self.bar)
-        self.results = Gtk.Stack(vexpand=True)
-        self.results.add_named(Gtk.ScrolledWindow(
-            child=self.flow, hscrollbar_policy=Gtk.PolicyType.NEVER), "cards")
+        self.results = Gtk.Stack(vhomogeneous=False)
+        self.results.add_named(self.flow, "cards")
         self.results.add_named(Adw.StatusPage(
             icon_name="system-search-symbolic", title="No Results Found",
             description="Try another name, account or note."), "none")
-        grid.append(self.results)
+        page.append(self.results)
 
-        create = Gtk.Button(label="Create Your First Instance", halign=Gtk.Align.CENTER,
-                            css_classes=["pill", "suggested-action"])
-        create.connect("clicked", lambda *_: self.ask_create())
-        empty = Adw.StatusPage(icon_name="applications-games-symbolic", title="No Instances Yet",
-                               description="Each instance is a separate game with its own Roblox "
-                                           "login, so you can run several at once.", child=create)
+        create = pill("Create Your First Instance", self.ask_create, "suggested-action")
+        create.set_halign(Gtk.Align.CENTER)
+        empty = studio.Page(width=520)
+        empty.box.set_valign(Gtk.Align.CENTER)
+        art = Path(__file__).with_name("hero.png")  # installed beside this file
+        if not art.exists():
+            art = art.parent / "data/hero.png"
+        empty.append(Gtk.Picture(file=Gio.File.new_for_path(str(art)), height_request=190,
+                                 content_fit=Gtk.ContentFit.SCALE_DOWN))
+        for text, classes in (("No Instances Yet", ("numeral", "small")),
+                              ("Each instance is a separate game with its own Roblox login, so you "
+                               "can run several at once.", ("dim",))):
+            line = studio.label(text, *classes, wrap=True, justify=Gtk.Justification.CENTER)
+            line.set_xalign(0.5)
+            empty.append(line)
+        empty.append(create)
         self.stack = Gtk.Stack()
         self.stack.add_named(empty, "empty")
-        self.stack.add_named(grid, "grid")
+        self.stack.add_named(page, "grid")
 
         actions = Gtk.ActionBar()
+        self.count = studio.label("", "strong")
+        actions.pack_start(self.count)
         self.selection_buttons = []
-        for label, callback in (
-                ("Save as Group…", self.ask_group), ("Stop", lambda: self.finish_selection(self.stop_many)),
+        for text, callback in (
+                ("Save as Group…", self.ask_group),
+                ("Stop", lambda: self.finish_selection(self.stop_many)),
                 ("Start", lambda: self.finish_selection(self.start_together))):
-            button = Gtk.Button(label=label)
+            button = Gtk.Button(label=text)
             button.connect("clicked", lambda _, c=callback: c())
             actions.pack_end(button)
             self.selection_buttons.append(button)
@@ -1102,16 +1304,18 @@ class Window(Adw.ApplicationWindow):
             [n for n, d in self.data.items() if d.desktop_left_open]))
         view.add_top_bar(self.banner)
         view.add_bottom_bar(self.selection_bar)
-        escape = Gtk.ShortcutController()
-        escape.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string("Escape"),
-                                             Gtk.CallbackAction.new(self.escape)))
-        view.add_controller(escape)
+        keys = Gtk.ShortcutController()
+        for trigger, action in (("Escape", self.escape), ("<Control>a", self.select_all)):
+            keys.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string(trigger),
+                                               Gtk.CallbackAction.new(action)))
+        view.add_controller(keys)
         self.main_page = Adw.NavigationPage(title=APP_NAME, tag="main", child=view)
         return self.main_page
 
     # --- state ---
 
     def refresh(self):
+        self.hint = desktop_hint()
         instances = core.instances()
         for inst in instances:
             if inst.name in self.busy:
@@ -1123,7 +1327,8 @@ class Window(Adw.ApplicationWindow):
                 print(f"intoxicated: {inst.name}: {e}", file=sys.stderr)
         self.data = {i.name: Data(i, self.busy.get(i.name), self.data.get(i.name)) for i in instances}
         for data in self.data.values():
-            self.previews.update(data, self.preview_need(data))
+            self.previews.update(data, self.preview_need(data),
+                                 self.prefs["previews"] and data.meta["preview"])
             self.warn_frozen(data)
             self.follow_macro(data)
         self.keep_sound()
@@ -1168,15 +1373,16 @@ class Window(Adw.ApplicationWindow):
 
     def preview_need(self, data):
         """Return (times to halve the size, seconds between pictures), or None for no pictures."""
-        if not self.prefs["previews"] or not data.meta["preview"]:
-            return None
+        shown = self.prefs["previews"] and data.meta["preview"]
         page = self.nav.get_visible_page()
-        if self.is_visible() and not self.is_suspended():
+        if shown and self.is_visible() and not self.is_suspended():
             slower = 3 if data.meta["macro_mode"] else 1
+            # Small pictures need no more than a few a second: each costs a copy and an upload.
             if page is self.main_page:
-                return 2, slower / 15
+                card = self.cards.get(data.name)
+                return None if card and not card.get_visible() else (2, slower / 5)
             if isinstance(page, WallPage):
-                return 1, slower / 15
+                return 1, slower / 5
             if getattr(page, "name", None) == data.name:
                 if isinstance(page, InstancePage):
                     return 1, slower / 15
@@ -1214,7 +1420,8 @@ class Window(Adw.ApplicationWindow):
                                           "Its picture has not changed for a minute while the macro "
                                           "plays. A report was saved in its folder.")
             # Now, as the logs and the picture say less once it was restarted.
-            self.sound.submit(self.save_freeze, data.inst)
+            # A thread of its own: on the sound thread, muting would wait for it.
+            threading.Thread(target=self.save_freeze, args=(data.inst,)).start()
 
     def save_freeze(self, inst):
         try:
@@ -1223,12 +1430,22 @@ class Window(Adw.ApplicationWindow):
             print(f"intoxicated: no freeze report: {type(e).__name__}", file=sys.stderr)
 
     def follow_macro(self, data):
+        """Start reading what is new in the macro's log, and tell what the last read found."""
+        name = data.name
         if not data.desktop:
-            self.macro_logs.pop(data.name, None)
+            for kept in (self.macro_logs, self.macro_reads, self.macro_texts):
+                kept.pop(name, None)
             return
-        log = self.macro_logs.setdefault(data.name, macro_data.MacroLog(data.inst))
-        failed = log.failed_opens
-        stopped = log.poll()
+        log = self.macro_logs.setdefault(name, macro_data.MacroLog(data.inst))
+        reading = self.macro_reads.get(name)
+        if not reading or reading.done():
+            if reading:
+                self.tell_macro(data, log, *reading.result())
+            self.macro_reads[name] = self.reader.submit(
+                lambda failed=log.failed_opens: (failed, log.poll()))
+        data.macro_text = self.macro_texts.get(name, "")
+
+    def tell_macro(self, data, log, failed, stopped):
         app = self.get_application()
         if stopped and log.ended - desktop.last_used(data.inst) > NORMAL_USE and data.pid:
             app.notify(f"macro-{data.name}", f"The macro stopped on {data.name}", log.error)
@@ -1243,7 +1460,7 @@ class Window(Adw.ApplicationWindow):
             if log.error:
                 parts.append(f"last error at {time.strftime('%H:%M', time.localtime(log.error_at))}: "
                              f"{log.error}")
-            data.macro_text = " · ".join(parts)
+            self.macro_texts[data.name] = " · ".join(parts)
 
     def save_shot(self, name):
         folder = (GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES)
@@ -1279,6 +1496,18 @@ class Window(Adw.ApplicationWindow):
         def forget(title, row):
             self.attempt(lambda: core.save_link(name, title, None))
             row.set_visible(False)
+
+        def paste():
+            def done(clipboard, result):
+                try:
+                    text = clipboard.read_text_finish(result)
+                except GLib.Error:
+                    return
+                dialog = self.get_visible_dialog()
+                if text and dialog:
+                    entry.set_text(text.strip())
+            self.get_clipboard().read_text_async(None, done)
+
         save = Adw.EntryRow(title="Save as (optional)")
         rows = [save]
         for title in sorted(self.data[name].meta["links"]):
@@ -1288,9 +1517,14 @@ class Window(Adw.ApplicationWindow):
             button.connect("clicked", lambda _, t=title, r=row: forget(t, r))
             row.add_suffix(button)
             rows.append(row)
-        self.ask_text(f"Join with {name}", "Paste a Roblox game or private server link."
-                      + (" The game restarts to join it." if self.data[name].pid else ""),
-                      "Join", "", check, join, extra=rows, title="Link")
+        entry = self.ask_text(
+            f"Join with {name}", "Paste a Roblox game or private server link."
+            + (" The game restarts to join it." if self.data[name].pid else ""),
+            "Join", "", check, join, extra=rows, title="Link")
+        button = Gtk.Button(icon_name="edit-paste-symbolic", css_classes=["flat"],
+                            valign=Gtk.Align.CENTER, tooltip_text="Paste")
+        button.connect("clicked", lambda *_: paste())
+        entry.add_suffix(button)
 
     def join(self, name, link):
         running = self.data[name].pid
@@ -1343,18 +1577,18 @@ class Window(Adw.ApplicationWindow):
     def update_groups(self):
         names = [None, *sorted(self.prefs["groups"])]
         if names != self.group_names:
-            current = self.group_names[self.group.get_selected()]
+            index = self.group.get_selected()
+            current = self.group_names[index] if index < len(self.group_names) else None
             self.group_names = names
-            self.group.set_model(Gtk.StringList.new(["All instances", *names[1:]]))
-            self.group.set_selected(names.index(current) if current in names else 0)
+            self.group.set_choices([(n or "All instances", "", "") for n in names],
+                                   names.index(current) if current in names else 0)
         self.group.set_visible(len(names) > 1)
 
     def filter_cards(self):
         index = self.group.get_selected()
         group = self.group_names[index] if index < len(self.group_names) else None
         members = self.prefs["groups"].get(group)
-        self.search.set_visible(len(self.data) >= 6)
-        query = self.search.get_text().lower() if len(self.data) >= 6 else ""
+        query = self.search.get_text().lower()
         for name, card in self.cards.items():
             data = self.data[name]
             text = f"{name} {data.account_text} {data.meta['notes']}".lower()
@@ -1363,6 +1597,7 @@ class Window(Adw.ApplicationWindow):
         self.results.set_visible_child_name("cards" if shown else "none")
         self.start_all.set_sensitive(any(not d.pid and not d.busy for d in shown))
         self.stop_all.set_sensitive(any(d.busy in LAUNCHING if d.busy else d.pid for d in shown))
+        self.show_summary(group, shown)
 
     def shown(self):
         return [n for n, card in self.cards.items() if card.get_visible() and n in self.data]
@@ -1407,8 +1642,10 @@ class Window(Adw.ApplicationWindow):
 
     def selection_changed(self):
         count = len(self.selected())
-        self.main_page.set_title(APP_NAME if not self.selecting else
-                                 f"{count} Selected" if count else "Select Instances")
+        title = (APP_NAME if not self.selecting
+                 else f"{count} Selected" if count else "Select Instances")
+        self.main_page.set_title(title)
+        self.count.set_label(f"{count} selected")
         for button in self.selection_buttons:
             button.set_sensitive(count > 0)
 
@@ -1564,7 +1801,10 @@ class Window(Adw.ApplicationWindow):
         dialog.present(self)
 
     def ask_text(self, heading, body, label, text, check, callback, extra=(), title="Name"):
-        """Ask for one line of text. check returns a complaint, or None if the text is fine."""
+        """Ask for one line of text. check returns a complaint, or None if the text is fine.
+
+        Returns the field it is typed in.
+        """
         entry = Adw.EntryRow(title=title, text=text, activates_default=True)
         group = Adw.PreferencesGroup()
         for row in (entry, *extra):
@@ -1585,6 +1825,7 @@ class Window(Adw.ApplicationWindow):
         dialog.connect("response::ok", lambda *_: callback(entry.get_text()))
         dialog.present(self)
         entry.grab_focus()
+        return entry
 
     def check_name(self, name):
         if not core.NAME_RE.fullmatch(name):
@@ -1596,9 +1837,11 @@ class Window(Adw.ApplicationWindow):
 
     def ask_create(self):
         names = list(self.data)
-        source = Adw.ComboRow(title="Copy settings from",
-                              model=Gtk.StringList.new(
-                                  [core.RUNTIMES[core.default_runtime()].NAME, *names]))
+        source = studio.ChoiceDeck(
+            "Copy settings from",
+            [(n, "", "") for n in (core.RUNTIMES[core.default_runtime()].NAME, *names)],
+            chips=True)
+        source.set_margin_top(12)
         picker = ColourPicker("")
 
         def create(name):
@@ -1621,7 +1864,7 @@ class Window(Adw.ApplicationWindow):
             self.background([name], "Copying Roblox files…", job, done)
 
         self.ask_text("New Instance", "Name it after the account you will use.", "Create", "",
-                      self.check_name, create, (source, colour_row(picker)))
+                      self.check_name, create, (source, field("Colour", picker)))
 
     def ask_delete(self, name):
         self.confirm(f"Delete {name}?", "Its login, settings and data will be permanently deleted."
@@ -1644,123 +1887,128 @@ class Window(Adw.ApplicationWindow):
     def show_log(self, name):
         text = Gtk.TextView(editable=False, monospace=True, cursor_visible=False, left_margin=12,
                             right_margin=12, top_margin=12, bottom_margin=12,
-                            wrap_mode=Gtk.WrapMode.WORD_CHAR)
+                            wrap_mode=Gtk.WrapMode.WORD_CHAR, css_classes=["log"])
         scroller = Gtk.ScrolledWindow(child=text, vexpand=True)
+        log = core.Instance(name).log
+        seen = {"version": None, "loading": False}
 
-        def load(*_):
-            lines = roblox_data.redact(roblox_data.tail(core.Instance(name).log)).splitlines()[-2000:]
-            text.get_buffer().set_text("\n".join(lines) or "No log yet. Start this instance first.")
-            GLib.idle_add(lambda: scroller.emit("scroll-child", Gtk.ScrollType.END, False) and False)
+        def contents():
+            buffer = text.get_buffer()
+            return buffer.get_text(*buffer.get_bounds(), False)
+
+        def shown(lines):
+            adjustment = scroller.get_vadjustment()
+            follow = (seen.pop("jump", True) or adjustment.get_value()
+                      >= adjustment.get_upper() - adjustment.get_page_size() - 40)
+            buffer = text.get_buffer()
+            buffer.set_text("\n".join(lines) or "No log yet. Start this instance first.")
+            if follow:
+                mark = buffer.create_mark(None, buffer.get_end_iter(), False)
+                text.scroll_to_mark(mark, 0, True, 0, 1)
+            seen["loading"] = False
+
+        def read():
+            lines = roblox_data.redact(roblox_data.tail(log)).splitlines()[-2000:]
+            GLib.idle_add(shown, lines)
+
+        def load():
+            """Read it again if it changed, off the UI thread."""
+            try:
+                found = log.stat()
+                version = found.st_mtime_ns, found.st_size
+            except OSError:
+                version = 0
+            if version != seen["version"] and not seen["loading"]:
+                seen.update(version=version, loading=True)
+                threading.Thread(target=read, daemon=True).start()
+            return GLib.SOURCE_CONTINUE
 
         def copy(*_):
-            buffer = text.get_buffer()
-            self.get_clipboard().set(buffer.get_text(*buffer.get_bounds(), False))
+            self.get_clipboard().set(contents())
             self.toast("Log copied, with login details hidden")
 
+        def save(*_):
+            folder = (GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)
+                      or GLib.get_home_dir())
+            path = Path(folder) / f"intoxicated-log-{time.strftime('%Y%m%d-%H%M%S')}.txt"
+            self.attempt(lambda: roblox_data.write_atomic(path, contents() + "\n"))
+            self.toast(f"Saved to {path}")
+
         header = Adw.HeaderBar()
-        for icon, tip, callback in (("view-refresh-symbolic", "Refresh", load),
-                                    ("edit-copy-symbolic", "Copy", copy)):
+        for icon, tip, callback in (("edit-copy-symbolic", "Copy", copy),
+                                    ("document-save-symbolic", "Save to Downloads", save)):
             button = Gtk.Button(icon_name=icon, tooltip_text=tip)
             button.connect("clicked", callback)
             header.pack_start(button)
         view = Adw.ToolbarView(content=scroller)
         view.add_top_bar(header)
         load()
-        Adw.Dialog(title=f"{name} Log", child=view, content_width=760, content_height=560).present(self)
+        following = GLib.timeout_add(1000, load)
+        dialog = Adw.Dialog(title=f"{name} Log", child=view, content_width=760, content_height=560)
+        dialog.connect("closed", lambda *_: GLib.source_remove(following))
+        dialog.present(self)
 
     def show_welcome(self):
-        def group(title, rows, description=""):
-            g = Adw.PreferencesGroup(title=title, description=description)
-            for row in rows:
-                g.add(row)
-            return g
+        def info(symbol, title, subtitle):
+            tile = studio.ActionTile(title, subtitle, symbol, arrow=False)
+            tile.set_can_target(False)
+            tile.set_focusable(False)
+            return tile
 
-        page = Adw.PreferencesPage()
-        page.add(group("How It Works", [
-            Adw.ActionRow(title=t, subtitle=s, icon_name=i) for i, t, s in (
-                ("list-add-symbolic", "Create an instance", "One for each Roblox account"),
-                ("media-playback-start-symbolic", "Press Play and log in",
+        def programs():
+            return studio.tiles(
+                dependency_tile("Nightcap", "" if nightcap.installed() else "yay -S nightcap-bin"
+                                if shutil.which("pacman")
+                                else "Get it from github.com/CoderDayton/nightcap"),
+                dependency_tile("Sober (optional, unstable)",
+                                "" if sober.installed() else sober.INSTALL),
+                dependency_tile("pasta", "" if shutil.which("pasta") else install_hint("passt")),
+                dependency_tile("Separate desktops (optional)", desktop_hint()),
+                dependency_tile("Muting and volume (optional)",
+                                "" if shutil.which("pactl") else "Install pactl"),
+                dependency_tile("Revolution Macro (optional)", "" if core.macro_installed() else
+                                "Get it from its own website if you want to use it"),
+                min_tile=400, max_columns=1)
+
+        page = studio.Page(width=460)
+        page.append(studio.Group("How It Works", studio.tiles(
+            info("add", "Create an instance", "One for each Roblox account"),
+            info("play_arrow", "Press Play and log in",
                  "The login is remembered for that instance only"),
-                ("view-grid-symbolic", "Start the others", "They all run side by side"))]))
-        page.add(group("Account Risk", [], "Nightcap and Sober do not support multiple instances, "
-                       "because Roblox acts against them. Accounts used this way may be moderated. "
-                       f"{APP_NAME} is not affiliated with Nightcap, Sober or Roblox."))
-        page.add(group("Needed Programs", [
-            dependency_row("Nightcap", "" if nightcap.installed() else "yay -S nightcap-bin"
-                           if shutil.which("pacman") else "Get it from github.com/CoderDayton/nightcap"),
-            dependency_row("Sober (optional, unstable)", "" if sober.installed() else sober.INSTALL),
-            dependency_row("pasta", "" if shutil.which("pasta") else install_hint("passt")),
-            dependency_row("Separate desktops (optional)", desktop_hint()),
-            dependency_row("Muting and volume (optional)",
-                           "" if shutil.which("pactl") else "Install pactl"),
-            dependency_row("Revolution Macro (optional)", "" if core.macro_installed() else
-                           "Get it from its own website if you want to use it")]))
-        start = Gtk.Button(label="Get Started", css_classes=["pill", "suggested-action"],
-                           halign=Gtk.Align.CENTER, margin_top=12, margin_bottom=18)
+            info("grid_view", "Start the others", "They all run side by side"),
+            min_tile=400, max_columns=1)))
+        page.append(studio.Group(
+            "Account Risk", description="Nightcap and Sober do not support multiple instances, "
+            "because Roblox acts against them. Accounts used this way may be moderated. "
+            f"{APP_NAME} is not affiliated with Nightcap, Sober or Roblox."))
+        found = {"tiles": programs()}
+        again = Gtk.Button(label="Check Again", css_classes=["flat"])
+        needed = page.append(studio.Group("Needed Programs", found["tiles"], suffix=again))
+
+        def check(*_):
+            needed.remove(found["tiles"])
+            found["tiles"] = programs()
+            needed.append(found["tiles"])
+
+        again.connect("clicked", check)
+        dialog = Adw.Dialog(title=f"Welcome to {APP_NAME}", content_width=480, content_height=660)
+        start = pill("Get Started", dialog.close, "suggested-action")
+        start.set_halign(Gtk.Align.CENTER)
+        start.set_margin_top(10)
+        start.set_margin_bottom(14)
         view = Adw.ToolbarView(content=page)
         view.add_top_bar(Adw.HeaderBar())
         view.add_bottom_bar(start)
-        dialog = Adw.Dialog(title=f"Welcome to {APP_NAME}", child=view, content_width=460,
-                            content_height=620)
-        start.connect("clicked", lambda *_: dialog.close())
+        dialog.set_child(view)
         dialog.connect("closed", lambda *_: self.set_prefs(welcomed=True))
         dialog.present(self)
         return GLib.SOURCE_REMOVE
 
     def show_preferences(self):
-        app = self.get_application()
-        dialog = Adw.PreferencesDialog()
-        page = Adw.PreferencesPage()
-        general = Adw.PreferencesGroup(title="General")
-        delay = Adw.SpinRow.new_with_range(0, 60, 1)
-        delay.set_title("Delay between launches")
-        delay.set_subtitle("Seconds to wait when starting several instances")
-        delay.set_value(self.prefs["launch_delay"])
-        delay.connect("notify::value", lambda r, _: self.set_prefs(launch_delay=int(r.get_value())))
-        general.add(delay)
-        for key, title, subtitle in (
-                ("tray", "Tray icon", "Closing the window keeps Intoxicated in the tray"),
-                ("notifications", "Notifications", "Tell me when an instance or macro stops unexpectedly"),
-                ("previews", "Live previews", "Show a small picture of each separate desktop"),
-                ("avatars", "Avatar pictures",
-                 "Sends each account's user ID to Roblox to download its picture")):
-            row = Adw.SwitchRow(title=title, subtitle=subtitle, active=self.prefs[key])
-            row.connect("notify::active", lambda r, _, k=key: self.set_prefs(**{k: r.get_active()}))
-            general.add(row)
-        links = Adw.SwitchRow(title="Open Roblox links", active=links_enabled(),
-                              subtitle="Choose an instance when you press Play on the Roblox website")
-
-        def toggle_links(row, _):
-            if row.get_active() == links_enabled():
-                return
-            try:
-                enable_links() if row.get_active() else restore_links()
-            except (core.Error, GLib.Error) as e:
-                row.set_active(links_enabled())
-                self.show_error(getattr(e, "message", None) or e)
-
-        links.connect("notify::active", toggle_links)
-        general.add(links)
-        page.add(general)
-
-        if self.prefs["groups"]:
-            groups = Adw.PreferencesGroup(title="Groups")
-            for name, members in sorted(self.prefs["groups"].items()):
-                row = Adw.ActionRow(title=GLib.markup_escape_text(name), subtitle=", ".join(members))
-                remove = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER,
-                                    css_classes=["flat"], tooltip_text=f"Remove group {name}")
-
-                def drop(_, name=name, row=row):
-                    self.set_prefs(groups={g: m for g, m in self.prefs["groups"].items() if g != name})
-                    groups.remove(row)
-
-                remove.connect("clicked", drop)
-                row.add_suffix(remove)
-                groups.add(row)
-            page.add(groups)
-        dialog.add(page)
-        dialog.present(self)
-        app.update_tray(self)
+        if isinstance(self.nav.get_visible_page(), PreferencesPage):
+            return
+        self.nav.pop_to_tag("main")
+        self.nav.push(PreferencesPage(self))
 
     def choose_instance(self, link):
         """Ask which instance should open a Roblox link."""
@@ -1772,9 +2020,7 @@ class Window(Adw.ApplicationWindow):
         if not self.data:
             self.show_error("Create an instance first, then open the link again.")
             return
-        dialog = Adw.Dialog(title="Join With…", content_width=420)
-        rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"],
-                           valign=Gtk.Align.START)
+        dialog = Adw.Dialog(title="Join With…", content_width=440)
 
         def picked(data):
             dialog.close()
@@ -1786,21 +2032,23 @@ class Window(Adw.ApplicationWindow):
             else:
                 self.join(data.name, link)
 
+        tiles = []
         for data in self.data.values():
-            row = Adw.ActionRow(title=data.name, activatable=not data.busy, sensitive=not data.busy,
-                                subtitle=GLib.markup_escape_text(
-                                    f"{data.account_text} · {data.status[0]}"))
-            avatar = Adw.Avatar(size=36, show_initials=True,
-                                text=data.account["display"] if data.account else data.name)
-            avatar.set_custom_image(self.texture(data))
-            row.add_prefix(avatar)
-            row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
-            row.connect("activated", lambda _, d=data: picked(d))
-            rows.append(row)
+            tile = studio.ActionTile(data.name, f"{data.account_text} · {data.status[0]}",
+                                     callback=lambda d=data: picked(d))
+            avatar = studio.Avatar(40)
+            avatar.update(data.account["display"] if data.account else data.name,
+                          self.texture(data), bool(data.pid))
+            tile.row.remove(tile.badge)
+            tile.row.prepend(avatar)
+            tile.set_sensitive(not data.busy)
+            tiles.append(tile)
+        rows = studio.tiles(*tiles, min_tile=360, max_columns=1)
         for side in ("top", "bottom", "start", "end"):
             rows.set_property(f"margin-{side}", 14)
         view = Adw.ToolbarView(content=Gtk.ScrolledWindow(
-            child=rows, propagate_natural_height=True, max_content_height=460))
+            child=rows, propagate_natural_height=True, max_content_height=460,
+            hscrollbar_policy=Gtk.PolicyType.NEVER))
         view.add_top_bar(Adw.HeaderBar())
         dialog.set_child(view)
         dialog.present(self)
@@ -1810,6 +2058,31 @@ class Window(Adw.ApplicationWindow):
             return True
         GLib.source_remove(self.timer)
         return False
+
+    def show_summary(self, group, shown):
+        running = [d for d in shown if d.pid]
+        facts = []
+        if memory := sum(d.usage[1] for d in running if d.usage):
+            facts.append((size(memory), "Memory"))
+        if cpu := [d.cpu for d in running if d.cpu is not None]:
+            facts.append((f"{sum(cpu):.0f}%", "Processor"))
+        parts = [f"{len(shown)} instance{'' if len(shown) == 1 else 's'}"]
+        for text, count in (("needs setup", sum(not d.ready and not d.pid for d in shown)),
+                            ("closed unexpectedly",
+                             sum(d.meta["unexpected"] and not d.pid for d in shown))):
+            if count:
+                parts.append(f"{count} {text}")
+        self.stage.art.set_on(bool(running))
+        self.stage.say(group or "All instances",
+                       f"{len(running)} running" if running else "Nothing running",
+                       " · ".join(parts), facts, on=bool(running))
+
+    def select_all(self, *_):
+        """Select all that are shown. Returns whether the key was used."""
+        if self.selecting:
+            for name in self.shown():
+                self.cards[name].check.set_active(True)
+        return self.selecting
 
 
 # --- Roblox link handling ---
@@ -1869,10 +2142,7 @@ class App(Adw.Application):
 
     def do_startup(self):
         Adw.Application.do_startup(self)
-        css = Gtk.CssProvider()
-        css.load_from_string(CSS)
-        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
-                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.theme = theme.Theme()
 
     def window(self):
         windows = self.get_windows()
@@ -1906,7 +2176,10 @@ class App(Adw.Application):
             self.tray = None
             self.release()
         if self.tray:
-            items = [(f"Open {APP_NAME}", self.activate), (None, None)]
+            running = sum(bool(d.pid) for d in window.data.values())
+            items = [(f"Open {APP_NAME}", self.activate),
+                     (f"{running} running" if running else "Nothing running", None),
+                     (None, None)]
             for d in window.data.values():
                 label = f"{d.name}: {d.busy}" if d.busy else f"{'Stop' if d.pid else 'Start'} {d.name}"
                 items.append((label, lambda n=d.name: window.toggle(n)))

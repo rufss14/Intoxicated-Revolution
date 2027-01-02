@@ -43,6 +43,7 @@ package() {
     local id=org.intoxicated.Intoxicated lib=/usr/lib/intoxicated files f s
     files=$(sed -n 's/^files="\(.*\)"$/\1/p' install.sh)
     for f in $files; do install -Dm755 "$f" "$pkgdir$lib/$f"; done
+    install -Dm644 data/hero.png "$pkgdir$lib/hero.png"
     for s in 48 128 512; do
         install -Dm644 "data/$id-$s.png" "$pkgdir/usr/share/icons/hicolor/${s}x$s/apps/$id.png"
     done
